@@ -93,11 +93,14 @@ const nodeRe = new RegExp(
 // Node-line capture groups (mirrors pev2's NodeMatch): 1 prefix, 2 partial, 3 type,
 // 4-7 cost/rows/width (branch A), 8-12 actual (branch A, 12=never), 13-16 (branch B), 17-21 (branch C).
 
-const subRe = /^((?:Sub|Init)Plan)\s*(?:\d+\s*)?(?:\(returns.*\))?\s*$/;
+// These run on untrusted pasted text, so every regex keeps adjacent quantifiers
+// on disjoint character classes — ambiguous overlaps (`\s+` next to `.*`) back-
+// track polynomially on crafted input (CodeQL js/polynomial-redos).
+const subRe = /^((?:Sub|Init)Plan)(?: +\d+)?(?: +\(returns[^)]*\))? *$/;
 const cteRe = /^CTE\s+(\S+)\s*$/;
 const workerRe =
-  /^Worker\s+(\d+):\s+(?:actual(?:\stime=(\d+\.\d+)\.\.(\d+\.\d+))?\srows=(\d+(?:\.\d+)?)\sloops=(\d+)|never\s+executed)(.*)$/;
-const triggerRe = /^Trigger\s+(.*):\s+time=(\d+\.\d+)\s+calls=(\d+)\s*$/;
+  /^Worker (\d+): +(?:actual(?: time=(\d+\.\d+)\.\.(\d+\.\d+))? rows=(\d+(?:\.\d+)?) loops=(\d+)|never +executed)/;
+const triggerRe = /^Trigger ([^:]+): time=(\d+\.\d+) calls=(\d+) *$/;
 const headerRe = /^(QUERY PLAN|-{2,}|#|\(\d+ rows?\))/;
 
 /** Break `Index Scan using idx on public.orders o` into JSON-equivalent parts. */
@@ -147,34 +150,43 @@ function splitNodeType(text: string): Partial<RawPlan> & { "Node Type": string }
 
 // ── detail-line parsers → set JSON-keyed fields on the current node ────────────
 
+/** `"Key: rest"` → trimmed rest, or null when the line doesn't start with the key. */
+function after(text: string, key: string): string | null {
+  if (!text.startsWith(key)) return null;
+  const rest = text.slice(key.length).trim();
+  return rest.length > 0 ? rest : null;
+}
+
 function parseSort(text: string, node: RawPlan): boolean {
-  const m = text.match(/^Sort Method:\s+(.*?)\s+(Memory|Disk):\s+(\S+)kB\s*$/);
-  if (!m?.[1] || !m[2] || m[3] === undefined) return false;
-  node["Sort Method"] = m[1].trim();
-  node["Sort Space Type"] = m[2];
-  node["Sort Space Used"] = Number(m[3]);
+  if (!text.startsWith("Sort Method:")) return false;
+  const m = /(Memory|Disk): ([0-9.]+)kB\s*$/.exec(text);
+  if (!m?.[1] || m[2] === undefined) return false;
+  node["Sort Method"] = text.slice("Sort Method:".length, m.index).trim();
+  node["Sort Space Type"] = m[1];
+  node["Sort Space Used"] = Number(m[2]);
   return true;
 }
 
 function parseBuffers(text: string, node: RawPlan): boolean {
-  const m = text.match(/^Buffers:\s+(.*)$/);
-  if (!m?.[1]) return false;
-  for (const group of m[1].split(/,\s+/)) {
-    const g = group.match(/^(shared|temp|local)\s+(.*)$/);
-    if (!g?.[1] || g[2] === undefined) continue;
-    const type = cap(g[1]);
-    for (const kv of g[2].trim().split(/\s+/)) {
+  const rest = after(text, "Buffers:");
+  if (!rest) return false;
+  for (const group of rest.split(/,\s+/)) {
+    const sp = group.search(/\s/);
+    const type = sp === -1 ? "" : group.slice(0, sp);
+    if (type !== "shared" && type !== "temp" && type !== "local") continue;
+    const typeCap = cap(type);
+    for (const kv of group.slice(sp).trim().split(/\s+/)) {
       const [method, value] = kv.split("=");
-      if (method && value !== undefined) node[`${type} ${cap(method)} Blocks`] = Number(value);
+      if (method && value !== undefined) node[`${typeCap} ${cap(method)} Blocks`] = Number(value);
     }
   }
   return true;
 }
 
 function parseWal(text: string, node: RawPlan): boolean {
-  const m = text.match(/^WAL:\s+(.*)$/);
-  if (!m?.[1]) return false;
-  for (const kv of m[1].trim().split(/\s+/)) {
+  const rest = after(text, "WAL:");
+  if (!rest) return false;
+  for (const kv of rest.split(/\s+/)) {
     const [k, value] = kv.split("=");
     if (!k || value === undefined) continue;
     node[`WAL ${k === "fpi" ? "FPI" : cap(k)}`] = Number(value);
@@ -183,10 +195,10 @@ function parseWal(text: string, node: RawPlan): boolean {
 }
 
 function parseIoTimings(text: string, node: RawPlan): boolean {
-  const m = text.match(/^I\/O Timings:\s+(.*)$/);
-  if (!m?.[1]) return false;
-  const read = m[1].match(/(?:^|\s)read=(\d+(?:\.\d+)?)/);
-  const write = m[1].match(/(?:^|\s)write=(\d+(?:\.\d+)?)/);
+  const rest = after(text, "I/O Timings:");
+  if (!rest) return false;
+  const read = rest.match(/(?:^|\s)read=(\d+(?:\.\d+)?)/);
+  const write = rest.match(/(?:^|\s)write=(\d+(?:\.\d+)?)/);
   if (read?.[1]) node["I/O Read Time"] = Number(read[1]);
   if (write?.[1]) node["I/O Write Time"] = Number(write[1]);
   return true;
@@ -196,8 +208,11 @@ function parseIoTimings(text: string, node: RawPlan): boolean {
 function parseSettings(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const pair of splitList(text)) {
-    const m = pair.match(/^(\S+)\s*=\s*(.*)$/);
-    if (m?.[1] && m[2] !== undefined) out[m[1]] = m[2].replace(/^'|'$/g, "");
+    const eq = pair.indexOf("=");
+    if (eq === -1) continue;
+    const key = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (key && !/\s/.test(key)) out[key] = value.replace(/^'|'$/g, "");
   }
   return out;
 }
@@ -340,10 +355,11 @@ export function parseTextToStatements(input: string): RawStatement[] {
     }
 
     // key: value detail / statement-level line
-    const kv = line.match(/^([^:]+):\s*(.*)$/);
-    if (!kv?.[1]) continue;
-    const key = kv[1].trim();
-    const value = (kv[2] ?? "").trim();
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim();
+    const value = line.slice(colon + 1).trim();
+    if (!key) continue;
 
     if (key === "JIT") {
       jit = {};
