@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.0
+
+### Minor Changes
+
+- - fix(security): remove polynomial-ReDoS regexes in text/SQL parsers
+  - fix(release): stop the recurring 403 and automate versioning
+  - feat(security): studio auth, OS-keychain passwords, and supply-chain hardening
+  - fix(release): include the root package in the pnpm workspace
+  - feat(studio): toasts, shortcuts, collapsible sidebar, shareable links, side-by-side diff
+  - feat(cli): add pg-explain locks command
+  - feat(advisor): add PGX_LIMIT_LARGE_OFFSET, PGX_MEMOIZE_EVICTIONS, and PGX_STALE_STATISTICS
+  - feat(lib): export severityAtLeast from the public API
+  - feat: add UI component primitives and integrate them into the application structure
+  - fix(studio): default to light mode + add dark/light toggle
+  - feat(studio): apply new warm theme + configure shadcn/ui
+  - feat(studio): graphical plan tree with React Flow
+  - feat: add dagre, xyflow, and lucide dependencies and configure Claude settings
+  - feat: rich per-node detail — buffers, I/O, workers, WAL, JIT/settings/triggers
+  - feat: stats aggregation — roll up exclusive time by node type / table / index
+  - feat(core): parse plain-text EXPLAIN output, not just FORMAT JSON
+  - feat(studio): Metabase-style SQL editor with schema autocomplete
+  - feat: studio safe SQL analysis (/api/analyze-sql + per-statement UI)
+  - feat: cost-only analysis of DO blocks, scripts, and writes (engine + CLI)
+  - feat: add studio web UI (React + Tailwind + shadcn)
+  - feat: add pgexplain studio server (Hono API + SQLite store)
+  - feat: add lock advisor (static rules + live contention)
+  - feat: add auto-opening of HTML reports in default browser with --open and --no-open controls
+
 ## 0.4.0
 
 ### Minor Changes
