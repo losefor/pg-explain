@@ -386,6 +386,26 @@ const CATALOG = {
     },
   },
 
+  PGX_KEYCHAIN_UNAVAILABLE: {
+    severity: "error",
+    exit: ExitCode.Usage,
+    title: "Saved password is in the OS keychain, which is unavailable",
+    detail:
+      "This connection's password was stored in the OS keychain, but no keychain backend is usable right now.",
+    cause:
+      "The optional @napi-rs/keyring module is missing, the keychain is locked, or (on Linux) no Secret Service daemon is running. PGEXPLAIN_NO_KEYCHAIN also disables it.",
+    remediation: {
+      summary:
+        "Restore keychain access, or re-save the connection so the password is stored locally.",
+      steps: [
+        "Unlock the OS keychain / start a Secret Service daemon (gnome-keyring, KWallet).",
+        "Unset PGEXPLAIN_NO_KEYCHAIN if you set it.",
+        "Or edit the connection in the studio and re-enter the password to store it in the local file.",
+      ],
+      commands: [{ label: "Install the keychain module", shell: "pnpm add @napi-rs/keyring" }],
+    },
+  },
+
   PGX_QUERY_FAILED: {
     severity: "error",
     exit: ExitCode.Database,

@@ -29,7 +29,11 @@ export async function runStudio(args: StudioArgs): Promise<ExitCode> {
   const mod = (await import(new URL("./server.js", import.meta.url).href)) as ServerModule;
   const server = await mod.startStudio({ host: args.host, port: args.port });
 
-  logInfo(`\n  pgexplain studio  ${server.url}\n  Press Ctrl-C to stop.\n`);
+  const pwWhere =
+    server.passwordStorage === "keychain" ? "OS keychain" : "local file (~/.pgexplain, 0600)";
+  logInfo(
+    `\n  pgexplain studio  ${server.url}\n  saved passwords → ${pwWhere}\n  Press Ctrl-C to stop.\n`,
+  );
   if (args.open) openInBrowser(server.url);
 
   // Take over signal handling for a clean shutdown (replaces the CLI's abrupt exit).

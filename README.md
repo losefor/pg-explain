@@ -102,9 +102,12 @@ pg-explain studio        # opens http://127.0.0.1:5177 in your browser
 
 ## Studio (local web UI)
 
-`pg-explain studio` starts a local, single-user web app (binds `127.0.0.1`, no auth) that
-mirrors the CLI with a friendlier surface. It ships inside the package, so `npx pgexplain studio`
-just works — the PostgreSQL driver and the UI are only loaded on demand.
+`pg-explain studio` starts a local, single-user web app that mirrors the CLI with a friendlier
+surface. It ships inside the package, so `npx pgexplain studio` just works — the PostgreSQL
+driver and the UI are only loaded on demand. It binds `127.0.0.1` and every API request requires
+a **per-session token** carried in the URL the command prints (open that exact URL); requests
+with a foreign `Host` or `Origin` are rejected, which blocks DNS-rebinding and CSRF attacks
+against the local server.
 
 - **Analyze** a pasted `EXPLAIN (FORMAT JSON)` plan, or **Run** a query (connect → EXPLAIN-only,
   rollback-wrapped, read-only; non-`SELECT` refused unless forced).
@@ -121,6 +124,14 @@ just works — the PostgreSQL driver and the UI are only loaded on demand.
 Flags: `pg-explain studio [--port 5177] [--host 127.0.0.1] [--no-open] [--unsafe-host]`.
 Binding a non-loopback host requires `--unsafe-host` (the studio can reach arbitrary databases,
 so exposing it is an SSRF/credential risk). Set `PGEXPLAIN_DATA_DIR` to relocate the local store.
+
+**Saved connection passwords go to the OS keychain** (macOS Keychain, Windows Credential
+Manager, Linux Secret Service) when the optional `@napi-rs/keyring` module is usable; otherwise
+they fall back to the owner-only (`0700`/`0600`) SQLite store under `~/.pgexplain` — the studio
+prints which backend is active at startup, and the API/UI show it per connection. Storing a
+password is always opt-in; `PGPASSWORD` / `~/.pgpass` work everywhere without storing anything.
+Set `PGEXPLAIN_NO_KEYCHAIN=1` to force file storage. (macOS note: after upgrading Node, the
+keychain may re-prompt for access — that's the OS validating the new binary, not a bug.)
 
 <table>
 <tr>
@@ -306,8 +317,30 @@ Shared output flags: `--tldr` (summary + findings, no plan tree), `--redact` (st
 - **Auto-rollback.** Every `run` is wrapped in a transaction that is **always rolled back** (`BEGIN … ROLLBACK`), so nothing is committed. Opt out only with `--no-rollback`.
 - **Read-only by default.** A data-modifying statement (`INSERT`/`UPDATE`/`DELETE`/`MERGE`/DDL) is **refused** (`PGX_NON_SELECT_REFUSED`) unless you pass `--force` — and even then it runs inside the rolled-back transaction. Or drop ANALYZE (`--no-analyze`) for an estimate-only plan that never runs.
 - **Timeouts.** `statement_timeout` and `lock_timeout` are set on the session (`--statement-timeout`, `--lock-timeout`) so a runaway query or a lock wait can't hang.
-- **Credential scrubbing.** Connection strings, passwords, and other secrets are scrubbed from **all** output, including error messages and `--debug` stack traces.
-- **`--redact`.** Strips literal values from expressions before analysis so a shared report leaks no data.
+- **Credential scrubbing.** Connection strings, passwords, and secrets are scrubbed from reports, error messages, and `--debug` stack traces. Scrubbing is pattern-based and best-effort — review output before sharing it outside your team.
+- **`--redact`.** Strips literal values from expressions before analysis so a shared report doesn't embed predicate data. Also best-effort (regex over expression strings), and off by default.
+
+Known limits, spelled out: `ROLLBACK` does not undo sequence advances, `NOTIFY`, or side effects
+that leave the database (`dblink`, `postgres_fdw`, extensions touching files/network), and the
+read-only check is a keyword heuristic — a `SELECT volatile_fn()` that writes will have its row
+changes rolled back but not those external effects. The real guardrail for production is a
+least-privilege, read-only role.
+
+---
+
+## Security
+
+pgexplain is built for the paranoid path: it runs **on your machine**, talks only to the
+PostgreSQL server you point it at, and phones home to nothing.
+
+- **Studio**: loopback-only, per-session bearer-token auth, Host/Origin validation
+  (anti DNS-rebinding/CSRF), strict `Content-Security-Policy` and friends on every response.
+- **Credentials**: OS-keychain storage for saved passwords (file fallback is chmod `0600`);
+  passwords are never returned by the API.
+- **Supply chain**: npm releases are published with [provenance attestations](https://docs.npmjs.com/generating-provenance-statements);
+  CI gates on `pnpm audit` and runs CodeQL; workflow actions are pinned by commit SHA.
+- Full threat model, guarantees, limits, and the private vulnerability-reporting process:
+  [SECURITY.md](SECURITY.md).
 
 ---
 

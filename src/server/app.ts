@@ -1,5 +1,6 @@
+import { timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { type Context, Hono } from "hono";
 import type { PgExplainConfig } from "../config.ts";
 import { AppError, scrubCredentials } from "../diagnostics/diagnostic.ts";
@@ -11,6 +12,15 @@ export interface AppOptions {
   webRoot: string;
   store: Store;
   config: PgExplainConfig;
+  /**
+   * Bearer token required on every /api request. startStudio ALWAYS sets this —
+   * the API holds DB credentials and executes SQL, so it must never be reachable
+   * by other local processes or by a web page CSRF-ing localhost. Omit only in
+   * tests that exercise routes directly.
+   */
+  authToken?: string;
+  /** Extra hostname accepted in Host/Origin checks (set for --unsafe-host binds). */
+  allowedHost?: string;
 }
 
 const MIME: Record<string, string> = {
@@ -35,6 +45,61 @@ const MIME: Record<string, string> = {
 export function createApp(opts: AppOptions): Hono {
   const app = new Hono();
   const webRoot = resolve(opts.webRoot);
+
+  // ── request-origin hardening ─────────────────────────────────────────────
+  // Host allowlist defeats DNS rebinding (attacker's domain resolving to
+  // 127.0.0.1 sends a non-local Host header); Origin check defeats CSRF from
+  // web pages; the bearer token defeats everything else (other local users,
+  // simple-request CSRF that omits Origin, port scans).
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host") ?? new URL(c.req.url).host;
+    if (!hostAllowed(host, opts.allowedHost)) {
+      return c.json(forbidden(`Rejected request for unexpected Host '${host}'.`), 403);
+    }
+    const origin = c.req.header("origin");
+    if (origin !== undefined && !originAllowed(origin, opts.allowedHost)) {
+      return c.json(forbidden(`Rejected cross-origin request from '${origin}'.`), 403);
+    }
+    await next();
+    // The SPA is fully self-contained (no CDN/external origins), so a strict CSP
+    // costs nothing. 'unsafe-inline' styles only: CodeMirror/xyflow inject <style>.
+    c.header(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+        "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; " +
+        "frame-ancestors 'none'",
+    );
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "no-referrer");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Cross-Origin-Opener-Policy", "same-origin");
+    if (c.req.path.startsWith("/api")) c.header("Cache-Control", "no-store");
+  });
+
+  if (opts.authToken) {
+    const expected = opts.authToken;
+    app.use("/api/*", async (c, next) => {
+      const given = c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+      if (!tokenEquals(given, expected)) {
+        return c.json(
+          {
+            error: {
+              code: "PGX_UNAUTHORIZED",
+              severity: "error",
+              title: "Missing or invalid studio token",
+              detail: "This studio API requires the per-session token.",
+              remediation: {
+                summary:
+                  "Open the exact URL printed by `pg-explain studio` (it contains the token), or restart the studio to get a fresh one.",
+              },
+            },
+          },
+          401,
+        );
+      }
+      await next();
+    });
+  }
 
   app.route("/", apiRoutes(opts.store, { current: opts.config }));
 
@@ -106,7 +171,8 @@ async function resolveStatic(
 ): Promise<{ body: Uint8Array; ext: string } | null> {
   const rel = normalize(decodeURIComponent(urlPath)).replace(/^(\.\.[/\\])+/, "");
   const full = join(webRoot, rel);
-  if (!full.startsWith(webRoot)) return null; // traversal attempt
+  // Require the separator so a sibling like /path/webroot-evil can't pass a bare prefix check.
+  if (!full.startsWith(webRoot + sep)) return null; // traversal attempt
   try {
     if (!(await stat(full)).isFile()) return null;
   } catch {
@@ -147,4 +213,42 @@ function httpStatusFor(exitCode: number): 400 | 401 | 404 | 408 | 422 | 500 | 50
 function scrubDiagnostic(d: unknown): unknown {
   const json = JSON.stringify(d);
   return JSON.parse(scrubCredentials(json));
+}
+
+// ── origin hardening helpers ──────────────────────────────────────────────────
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function hostAllowed(hostHeader: string, extra?: string): boolean {
+  const name = hostHeader.replace(/:\d+$/, "").toLowerCase();
+  return LOOPBACK_HOSTS.has(name) || (!!extra && name === extra.toLowerCase());
+}
+
+/** An Origin header, when present, must be a loopback (or explicitly allowed) origin. */
+function originAllowed(origin: string, extra?: string): boolean {
+  try {
+    const { hostname } = new URL(origin);
+    return LOOPBACK_HOSTS.has(hostname) || (!!extra && hostname === extra.toLowerCase());
+  } catch {
+    return false; // includes the literal "null" origin (sandboxed iframe, file://)
+  }
+}
+
+/** Constant-time token comparison so response timing can't leak the token. */
+function tokenEquals(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function forbidden(detail: string): { error: Record<string, unknown> } {
+  return {
+    error: {
+      code: "PGX_FORBIDDEN",
+      severity: "error",
+      title: "Request blocked",
+      detail,
+      remediation: { summary: "Access the studio via the URL printed by `pg-explain studio`." },
+    },
+  };
 }

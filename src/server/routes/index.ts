@@ -48,6 +48,7 @@ export function apiRoutes(store: Store, config: ConfigHolder): Hono {
       version: pkg.version,
       node: process.version,
       formats: FORMATS,
+      passwordStorage: store.passwordBackend,
       defaults: { thresholds: DEFAULT_THRESHOLDS },
     }),
   );
