@@ -102,12 +102,17 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [formatSql]);
 
+  // Initial-load failures are usually ignorable (fresh store), but a 401 means the
+  // studio was opened without its session token — show the remediation, not an empty UI.
+  const surfaceAuthError = useCallback((e: unknown) => {
+    if ((e as ApiError)?.code === "PGX_UNAUTHORIZED") setErr(e as ApiError);
+  }, []);
   const refreshHistory = useCallback(() => {
-    api.history().then((r) => setHistory(r.runs)).catch(() => {});
-  }, []);
+    api.history().then((r) => setHistory(r.runs)).catch(surfaceAuthError);
+  }, [surfaceAuthError]);
   const refreshConnections = useCallback(() => {
-    api.connections().then((r) => setConnections(r.connections)).catch(() => {});
-  }, []);
+    api.connections().then((r) => setConnections(r.connections)).catch(surfaceAuthError);
+  }, [surfaceAuthError]);
   useEffect(refreshHistory, [refreshHistory]);
   useEffect(refreshConnections, [refreshConnections]);
 
@@ -383,6 +388,7 @@ export function App() {
                     {connections.map((cn) => (
                       <SelectItem key={cn.id} value={cn.id}>
                         {cn.name} {cn.database ? `(${cn.database})` : ""}
+                        {cn.passwordStorage === "keychain" ? " 🔒 keychain" : cn.passwordStorage === "file" ? " 🔒 local file" : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -494,7 +500,7 @@ function cleanConn(c: Record<string, string>): Record<string, unknown> {
   return out;
 }
 
-function ErrorCard({ err }: { err: ApiError }) {
+export function ErrorCard({ err }: { err: ApiError }) {
   return (
     <div className="rounded-lg border-l-4 p-4" style={{ borderColor: "var(--sev-error)", background: "var(--card)" }}>
       <div className="font-medium">{err.title} <span className="text-xs text-muted-foreground">{err.code}</span></div>

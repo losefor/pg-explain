@@ -1,10 +1,35 @@
-import { spawn } from "node:child_process";
+import { type SpawnOptions, spawn } from "node:child_process";
 
-/** The OS command that opens a file/URL with the default app. */
+export interface OpenCommand {
+  cmd: string;
+  args: string[];
+  options: SpawnOptions;
+}
+
+/**
+ * Build the OS command that opens a file/URL with the default app — with no
+ * shell involved, so shell metacharacters in the target are never interpreted.
+ * On Windows `start` is a cmd builtin: run it via `cmd /s /c` with the target
+ * fully double-quoted (embedded quotes stripped), the approach the `open`
+ * package has battle-tested — `& | < > ^` inside the target stay literal.
+ */
+export function openCommand(target: string, platform: NodeJS.Platform): OpenCommand {
+  const base: SpawnOptions = { stdio: "ignore", detached: true };
+  if (platform === "win32") {
+    const quoted = `"${target.replaceAll('"', "")}"`;
+    return {
+      cmd: "cmd.exe",
+      args: ["/s", "/c", `start "" ${quoted}`],
+      options: { ...base, windowsVerbatimArguments: true },
+    };
+  }
+  const cmd = platform === "darwin" ? "open" : "xdg-open"; // linux / bsd
+  return { cmd, args: [target], options: base };
+}
+
+/** The opener binary per platform (kept for display/tests). */
 export function browserCommand(platform: NodeJS.Platform): string {
-  if (platform === "darwin") return "open";
-  if (platform === "win32") return "start";
-  return "xdg-open"; // linux / bsd
+  return openCommand("", platform).cmd === "cmd.exe" ? "start" : openCommand("", platform).cmd;
 }
 
 /**
@@ -13,13 +38,9 @@ export function browserCommand(platform: NodeJS.Platform): string {
  * don't block on the browser process.
  */
 export function openInBrowser(target: string, platform: NodeJS.Platform = process.platform): void {
-  const cmd = browserCommand(platform);
+  const { cmd, args, options } = openCommand(target, platform);
   try {
-    const child = spawn(cmd, [target], {
-      stdio: "ignore",
-      detached: true,
-      shell: platform === "win32", // `start` is a shell builtin
-    });
+    const child = spawn(cmd, args, options);
     child.on("error", () => {}); // opener not found → ignore
     child.unref();
   } catch {

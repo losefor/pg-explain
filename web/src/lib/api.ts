@@ -210,6 +210,8 @@ export interface ConnectionPublic {
   user?: string;
   sslmode?: string;
   hasPassword: boolean;
+  /** Where the saved password lives (absent when no password is stored). */
+  passwordStorage?: "keychain" | "file";
 }
 
 export interface Settings {
@@ -232,8 +234,32 @@ export interface TableInfo {
   columns: string[];
 }
 
+// ── auth ──────────────────────────────────────────────────────────────────────
+// The server mints a per-session bearer token and hands it over in the URL
+// fragment (e.g. http://localhost:4173/#token=…). Capture it once, keep it in
+// localStorage, and strip it from the address bar.
+const TOKEN_KEY = "pgexplain.token";
+
+function initToken(): string | null {
+  const m = /(?:^#|&)token=([A-Za-z0-9]+)/.exec(window.location.hash);
+  if (m?.[1]) {
+    localStorage.setItem(TOKEN_KEY, m[1]);
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+const token = initToken();
+
+function withAuth(init?: RequestInit): RequestInit {
+  return {
+    ...init,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...init?.headers },
+  };
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+  const res = await fetch(path, withAuth(init));
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw (json.error ?? { code: "PGX_ERROR", title: `Request failed (${res.status})` }) as ApiError;
   return json as T;
@@ -265,7 +291,7 @@ export const api = {
   liveLocks: (body: { connection?: Record<string, unknown>; connectionId?: string }) => call<LiveLocks>("/api/locks/live", jsonInit(body)),
   diff: (beforeId: string, afterId: string) => call<DiffResult>("/api/diff", jsonInit({ beforeId, afterId })),
   export: async (runId: string, format: "markdown" | "html" | "text"): Promise<string> => {
-    const res = await fetch("/api/export", jsonInit({ runId, format }));
+    const res = await fetch("/api/export", withAuth(jsonInit({ runId, format })));
     if (!res.ok) throw ((await res.json().catch(() => ({}))).error ?? { code: "PGX_ERROR", title: "Export failed" }) as ApiError;
     return res.text();
   },

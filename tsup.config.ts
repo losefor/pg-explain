@@ -12,7 +12,7 @@ const shared: Options = {
   minify: false,
   // pg is optional + lazily imported; the studio server deps are native/heavy and
   // only loaded by `pg-explain studio`. External = resolved at runtime, not bundled.
-  external: ["pg", "better-sqlite3", "hono", "@hono/node-server"],
+  external: ["pg", "better-sqlite3", "hono", "@hono/node-server", "@napi-rs/keyring"],
 };
 
 export default defineConfig([

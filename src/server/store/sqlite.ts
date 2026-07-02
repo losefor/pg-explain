@@ -1,7 +1,9 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { opError } from "../../diagnostics/catalog.ts";
+import type { Credentials } from "./credentials.ts";
 
 /** Where the studio keeps its local data (override with PGEXPLAIN_DATA_DIR). */
 export function dataDir(): string {
@@ -25,6 +27,8 @@ export interface ConnectionInput {
 export interface ConnectionPublic extends Omit<ConnectionInput, "password"> {
   id: string;
   hasPassword: boolean;
+  /** Where the password lives: OS keychain or the local SQLite file. */
+  passwordStorage?: "keychain" | "file";
   createdAt: number;
 }
 
@@ -64,6 +68,9 @@ export interface RunRecord extends RunSummary {
 type Row = Record<string, unknown>;
 
 export interface Store {
+  /** Where newly-saved passwords go (existing rows keep their own storage). */
+  readonly passwordBackend: "keychain" | "file";
+
   listConnections(): ConnectionPublic[];
   getConnection(id: string): (ConnectionInput & { id: string }) | null;
   createConnection(input: ConnectionInput): ConnectionPublic;
@@ -99,10 +106,19 @@ CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
 `;
 
 /** Open (and migrate) the studio SQLite database. */
-export function openStore(file?: string): Store {
+export function openStore(file?: string, credentials?: Credentials | null): Store {
   const dir = dataDir();
-  mkdirSync(dir, { recursive: true });
-  const db = new Database(file ?? join(dir, "studio.db"));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = file ?? join(dir, "studio.db");
+  const db = new Database(path);
+  // Saved connections may include passwords, so lock the store down to the owner
+  // (same contract libpq enforces for ~/.pgpass). chmod is best-effort on Windows.
+  try {
+    chmodSync(dir, 0o700);
+    if (path !== ":memory:") chmodSync(path, 0o600);
+  } catch {
+    // never let permission tightening break opening the store
+  }
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA);
 
@@ -111,19 +127,72 @@ export function openStore(file?: string): Store {
   if (!runCols.some((c) => c.name === "plan_text"))
     db.exec("ALTER TABLE runs ADD COLUMN plan_text TEXT");
 
-  const connToPublic = (r: Row): ConnectionPublic => ({
-    id: r.id as string,
-    name: r.name as string,
-    dsn: (r.dsn as string) ?? undefined,
-    host: (r.host as string) ?? undefined,
-    port: (r.port as number) ?? undefined,
-    database: (r.database as string) ?? undefined,
-    user: (r.user as string) ?? undefined,
-    sslmode: (r.sslmode as string) ?? undefined,
-    sslrootcert: (r.sslrootcert as string) ?? undefined,
-    hasPassword: !!r.password,
-    createdAt: r.created_at as number,
-  });
+  // password_ref = 'keychain' marks a password held by the OS keychain (column NULL).
+  const connCols = db.prepare("PRAGMA table_info(connections)").all() as { name: string }[];
+  if (!connCols.some((c) => c.name === "password_ref"))
+    db.exec("ALTER TABLE connections ADD COLUMN password_ref TEXT");
+
+  // One-time, best-effort migration: move plaintext passwords into the keychain.
+  // Per-row try/catch — a locked keychain leaves the row on file storage; nothing
+  // here may block startup (same spirit as the chmod block above).
+  if (credentials) {
+    try {
+      const rows = db
+        .prepare("SELECT id, password FROM connections WHERE password IS NOT NULL")
+        .all() as { id: string; password: string }[];
+      const moved = db.prepare(
+        "UPDATE connections SET password = NULL, password_ref = 'keychain' WHERE id = ?",
+      );
+      for (const row of rows) {
+        try {
+          credentials.set(row.id, row.password);
+          moved.run(row.id);
+        } catch {
+          // keep this row on file storage
+        }
+      }
+    } catch {
+      // migration must never block startup
+    }
+  }
+
+  /** Store a password for `id`: keychain when possible, file column otherwise. */
+  const storePassword = (
+    id: string,
+    password: string | undefined,
+  ): { password: string | null; passwordRef: string | null } => {
+    if (!password) {
+      credentials?.delete(id);
+      return { password: null, passwordRef: null };
+    }
+    if (credentials) {
+      try {
+        credentials.set(id, password);
+        return { password: null, passwordRef: "keychain" };
+      } catch {
+        // locked/unusable right now — fall back to file so saving never breaks
+      }
+    }
+    return { password, passwordRef: null };
+  };
+
+  const connToPublic = (r: Row): ConnectionPublic => {
+    const inKeychain = r.password_ref === "keychain";
+    return {
+      id: r.id as string,
+      name: r.name as string,
+      dsn: (r.dsn as string) ?? undefined,
+      host: (r.host as string) ?? undefined,
+      port: (r.port as number) ?? undefined,
+      database: (r.database as string) ?? undefined,
+      user: (r.user as string) ?? undefined,
+      sslmode: (r.sslmode as string) ?? undefined,
+      sslrootcert: (r.sslrootcert as string) ?? undefined,
+      hasPassword: !!r.password || inKeychain,
+      passwordStorage: inKeychain ? "keychain" : r.password ? "file" : undefined,
+      createdAt: r.created_at as number,
+    };
+  };
 
   const runToSummary = (r: Row): RunSummary => ({
     id: r.id as string,
@@ -141,6 +210,8 @@ export function openStore(file?: string): Store {
   });
 
   return {
+    passwordBackend: credentials ? "keychain" : "file",
+
     listConnections: () =>
       (db.prepare("SELECT * FROM connections ORDER BY created_at DESC").all() as Row[]).map(
         connToPublic,
@@ -149,6 +220,13 @@ export function openStore(file?: string): Store {
     getConnection: (id) => {
       const r = db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as Row | undefined;
       if (!r) return null;
+      let password = (r.password as string) ?? undefined;
+      if (r.password_ref === "keychain") {
+        // A confusing PGX_AUTH_FAILED from Postgres is worse than an actionable error.
+        const resolved = credentials?.get(id);
+        if (resolved == null) throw opError("PGX_KEYCHAIN_UNAVAILABLE");
+        password = resolved;
+      }
       return {
         id: r.id as string,
         name: r.name as string,
@@ -157,7 +235,7 @@ export function openStore(file?: string): Store {
         port: (r.port as number) ?? undefined,
         database: (r.database as string) ?? undefined,
         user: (r.user as string) ?? undefined,
-        password: (r.password as string) ?? undefined,
+        password,
         sslmode: (r.sslmode as string) ?? undefined,
         sslrootcert: (r.sslrootcert as string) ?? undefined,
       };
@@ -166,25 +244,33 @@ export function openStore(file?: string): Store {
     createConnection: (input) => {
       const id = crypto.randomUUID();
       const createdAt = Date.now();
+      const stored = storePassword(id, input.password);
       db.prepare(
-        `INSERT INTO connections (id,name,dsn,host,port,database,"user",password,sslmode,sslrootcert,created_at)
-         VALUES (@id,@name,@dsn,@host,@port,@database,@user,@password,@sslmode,@sslrootcert,@createdAt)`,
-      ).run(normalizeConn({ id, createdAt, ...input }));
+        `INSERT INTO connections (id,name,dsn,host,port,database,"user",password,password_ref,sslmode,sslrootcert,created_at)
+         VALUES (@id,@name,@dsn,@host,@port,@database,@user,@password,@passwordRef,@sslmode,@sslrootcert,@createdAt)`,
+      ).run({ ...normalizeConn({ id, createdAt, ...input }), ...stored });
       return connToPublic(db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as Row);
     },
 
     updateConnection: (id, input) => {
       const exists = db.prepare("SELECT id FROM connections WHERE id = ?").get(id);
       if (!exists) return null;
+      const stored = storePassword(id, input.password);
       db.prepare(
         `UPDATE connections SET name=@name,dsn=@dsn,host=@host,port=@port,database=@database,
-         "user"=@user,password=@password,sslmode=@sslmode,sslrootcert=@sslrootcert WHERE id=@id`,
-      ).run(normalizeConn({ id, createdAt: 0, ...input }));
+         "user"=@user,password=@password,password_ref=@passwordRef,sslmode=@sslmode,sslrootcert=@sslrootcert WHERE id=@id`,
+      ).run({ ...normalizeConn({ id, createdAt: 0, ...input }), ...stored });
       return connToPublic(db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as Row);
     },
 
-    deleteConnection: (id) =>
-      db.prepare("DELETE FROM connections WHERE id = ?").run(id).changes > 0,
+    deleteConnection: (id) => {
+      try {
+        credentials?.delete(id);
+      } catch {
+        // best-effort; the row still goes away
+      }
+      return db.prepare("DELETE FROM connections WHERE id = ?").run(id).changes > 0;
+    },
 
     insertRun: (input) => {
       const id = crypto.randomUUID();

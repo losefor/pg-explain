@@ -37,6 +37,21 @@ describe("studio API routes", () => {
     const body = await json(res);
     expect(body.app).toBe("pgexplain");
     expect(Array.isArray(body.formats)).toBe(true);
+    expect(body.passwordStorage).toBe("file"); // no keychain injected in tests
+  });
+
+  it("sets security headers on every response, no-store on /api only", async () => {
+    const api = await app.request("/api/meta");
+    expect(api.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(api.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(api.headers.get("x-frame-options")).toBe("DENY");
+    expect(api.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(api.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+    expect(api.headers.get("cache-control")).toBe("no-store");
+
+    const spa = await app.request("/");
+    expect(spa.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(spa.headers.get("cache-control")).toBeNull();
   });
 
   it("POST /api/analyze returns a report and saves history", async () => {
@@ -117,5 +132,70 @@ describe("studio API routes", () => {
     const res = await post("/api/diff", { beforePlan: plan, afterPlan: plan });
     expect(res.status).toBe(200);
     expect((await json(res)).execDeltaMs).toBe(0); // same plan → no delta
+  });
+});
+
+describe("studio API security", () => {
+  const TOKEN = "0123456789abcdef0123456789abcdef";
+  let secured: Hono;
+
+  beforeAll(() => {
+    secured = createApp({
+      webRoot: "/nonexistent",
+      store: openStore(":memory:"),
+      config: DEFAULT_CONFIG,
+      authToken: TOKEN,
+    });
+  });
+
+  it("rejects /api requests without the bearer token", async () => {
+    const res = await secured.request("/api/meta");
+    expect(res.status).toBe(401);
+    expect((await json(res)).error.code).toBe("PGX_UNAUTHORIZED");
+  });
+
+  it("rejects a wrong bearer token", async () => {
+    const res = await secured.request("/api/meta", {
+      headers: { authorization: `Bearer ${"f".repeat(32)}` },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("accepts /api requests with the session token", async () => {
+    const res = await secured.request("/api/meta", {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(res.status).toBe(200);
+    expect((await json(res)).app).toBe("pgexplain");
+  });
+
+  it("rejects a non-loopback Host header (DNS rebinding)", async () => {
+    const res = await secured.request("/api/meta", {
+      headers: { host: "attacker.example:4173", authorization: `Bearer ${TOKEN}` },
+    });
+    expect(res.status).toBe(403);
+    expect((await json(res)).error.code).toBe("PGX_FORBIDDEN");
+  });
+
+  it("rejects a cross-origin request (CSRF)", async () => {
+    const res = await secured.request("/api/meta", {
+      headers: {
+        host: "localhost:4173",
+        origin: "https://attacker.example",
+        authorization: `Bearer ${TOKEN}`,
+      },
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("allows a loopback Origin with the token", async () => {
+    const res = await secured.request("/api/meta", {
+      headers: {
+        host: "127.0.0.1:4173",
+        origin: "http://localhost:4173",
+        authorization: `Bearer ${TOKEN}`,
+      },
+    });
+    expect(res.status).toBe(200);
   });
 });
