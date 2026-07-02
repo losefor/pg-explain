@@ -12,7 +12,7 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write # `changeset publish` creates a local git tag; pushed by the final step
   id-token: write # required for npm provenance (OIDC → Sigstore)
 
 jobs:
@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0 # so `changeset publish` sees/creates tags correctly
 
       - name: Install pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -38,8 +40,31 @@ jobs:
       # `pnpm publish` runs prepublishOnly (build + typecheck + lint + test) first,
       # so a broken artifact can never ship. Provenance comes from --provenance +
       # publishConfig.provenance and the id-token permission above.
-      - name: Publish
-        run: pnpm publish --provenance --access public --no-git-checks ${{ inputs.dry-run && '--dry-run' || '' }}
+      #
+      # Dry run: harmless, never touches the registry. `changeset publish` has no
+      # --dry-run flag, so this path stays on raw `pnpm publish`.
+      - name: Publish (dry run)
+        if: ${{ inputs.dry-run }}
+        run: pnpm publish --provenance --access public --no-git-checks --dry-run
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
+
+      # Real publish: `pnpm run release` (= `changeset publish`) checks the
+      # registry per package and safely skips anything already published —
+      # unlike a raw `pnpm publish`, which errors on a version that's already
+      # live (the exact bug that made every out-of-band run here fail).
+      - name: Publish (real)
+        if: ${{ !inputs.dry-run }}
+        run: pnpm run release
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"
+
+      # `changeset publish` only tags locally; push it so the tag survives
+      # past this ephemeral runner (release.yml gets this for free via
+      # changesets/action, this standalone workflow does not).
+      - name: Push release tag
+        if: ${{ !inputs.dry-run }}
+        run: git push origin --tags
