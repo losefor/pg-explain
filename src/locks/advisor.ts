@@ -169,10 +169,24 @@ export function analyzeLocks(sql: string, tree?: PlanTree): Diagnostic[] {
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
+// Blank out block comments with an indexOf scan — linear, unlike any regex over
+// crafted nested-open input, which backtracks polynomially (CodeQL js/polynomial-redos).
+function stripBlockComments(sql: string): string {
+  let out = "";
+  let i = 0;
+  for (;;) {
+    const open = sql.indexOf("/*", i);
+    if (open === -1) return out + sql.slice(i);
+    out += `${sql.slice(i, open)} `;
+    const close = sql.indexOf("*/", open + 2);
+    if (close === -1) return out; // unterminated → drop the rest
+    i = close + 2;
+  }
+}
+
 /** Remove comments, string literals, and quoted identifiers so keyword regexes only see code. */
 function stripSql(sql: string): string {
-  return sql
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
+  return stripBlockComments(sql)
     .replace(/--[^\n]*/g, " ")
     .replace(/'(?:[^']|'')*'/g, "''")
     .replace(/"(?:[^"]|"")*"/g, '"x"');
