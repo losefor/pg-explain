@@ -40,39 +40,22 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      # Only relevant on a direct push to main (this workflow's only trigger).
-      # If a human already added a changeset for this change, or another
-      # changeset is already pending from an earlier in-flight release, this
-      # is a no-op. Safe to re-run: after the Version PR squash-merges, the
-      # resulting commit's subject ("Version Packages"/"Version Packages
-      # (#N)") never matches Conventional Commit shape, so it never
-      # qualifies and no redundant changeset gets written.
-      - name: Auto-generate a changeset from commit history, if needed
-        run: node scripts/auto-changeset.mjs
-
-      # changesets/action either:
-      #   - opens/updates a "Version Packages" PR when changesets are pending, or
+      # Manual, human-driven flow: add a changeset yourself (`pnpm changeset`)
+      # in your PR when a release is warranted. On push to main, this either:
+      #   - opens/updates a "Version Packages" PR when changesets are pending
+      #     (review and merge it yourself when you're ready to release), or
       #   - runs `publish` once that PR is merged and a release is due.
       # `publish` calls `pnpm run release` (= `changeset publish`), which checks
       # the registry per package and safely skips anything already published —
-      # unlike a raw `pnpm publish`, which errors on a version that's already live.
-      # NOTE: this pin (v1.9.0) uses camelCase inputs/outputs (version, publish,
-      # pullRequestNumber). changesets/action's main branch has since renamed
-      # these to kebab-case — bumping past this SHA would need this step (and
-      # the auto-merge step below) updated too.
+      # unlike a raw `pnpm publish`, which errors on a version that's already
+      # live (the original bug this fixed).
       - name: Create release PR or publish
-        id: changesets
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
         with:
           version: pnpm run version
           publish: pnpm run release
         env:
-          # Must be a PAT (RELEASE_PAT), not the default GITHUB_TOKEN: actions
-          # performed with GITHUB_TOKEN don't re-trigger `on: push` workflows
-          # and leave PR checks in an approval-required state — both silently
-          # break this loop (the Version PR would never get CI, and merging it
-          # would never re-trigger this workflow to publish). See release docs.
-          GITHUB_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Create an automation token at npmjs.com (Account -> Access Tokens ->
           # "Automation"), then add it to the repo as a secret named NPM_TOKEN
           # (Settings -> Secrets and variables -> Actions). Provenance also requires
@@ -80,15 +63,3 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
-
-      # Zero-click: merge the Version Packages PR the moment its own CI passes,
-      # so a release never waits on someone remembering to click "merge".
-      # Requires (one-time, repo settings): "Allow auto-merge" enabled, and at
-      # least one required status check on main for --auto to actually wait on.
-      - name: Auto-merge the Version Packages PR
-        if: steps.changesets.outputs.pullRequestNumber
-        run: gh pr merge --auto --squash "${{ steps.changesets.outputs.pullRequestNumber }}"
-        env:
-          # Same PAT: a merge performed with GITHUB_TOKEN would push to main
-          # without re-triggering this workflow's `on: push`, breaking the loop.
-          GITHUB_TOKEN: ${{ secrets.RELEASE_PAT }}
