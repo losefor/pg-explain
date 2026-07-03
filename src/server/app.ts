@@ -5,12 +5,16 @@ import { type Context, Hono } from "hono";
 import type { PgExplainConfig } from "../config.ts";
 import { AppError, scrubCredentials } from "../diagnostics/diagnostic.ts";
 import { apiRoutes } from "./routes/index.ts";
+import { monitorRoutes } from "./routes/monitor.ts";
+import type { MonitorStore } from "./store/monitor.ts";
 import type { Store } from "./store/sqlite.ts";
 
 export interface AppOptions {
   /** Absolute path to the built SPA (dist/web). */
   webRoot: string;
   store: Store;
+  /** Optional monitor store — when present, read-only /api/monitor/* routes are mounted. */
+  monitorStore?: MonitorStore;
   config: PgExplainConfig;
   /**
    * Bearer token required on every /api request. startStudio ALWAYS sets this —
@@ -102,6 +106,7 @@ export function createApp(opts: AppOptions): Hono {
   }
 
   app.route("/", apiRoutes(opts.store, { current: opts.config }));
+  if (opts.monitorStore) app.route("/", monitorRoutes(opts.monitorStore));
 
   // Turn thrown errors into the Diagnostic envelope the UI understands.
   app.onError((err, c) => {

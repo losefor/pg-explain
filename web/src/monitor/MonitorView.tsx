@@ -1,0 +1,104 @@
+import { ArrowLeft, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { api, type ApiError, type DbHealthSample, type TopQuery } from "../lib/api.ts";
+import { DbHealth } from "./DbHealth.tsx";
+import { TopQueries } from "./TopQueries.tsx";
+
+const WINDOWS: { label: string; seconds: number }[] = [
+  { label: "15m", seconds: 900 },
+  { label: "1h", seconds: 3600 },
+  { label: "6h", seconds: 21600 },
+  { label: "24h", seconds: 86400 },
+];
+
+const REFRESH_MS = 15000;
+
+/** Full-screen monitoring view: DB health gauges + top queries by load. */
+export function MonitorView({ onBack }: { onBack: () => void }) {
+  const [windowS, setWindowS] = useState(3600);
+  const [queries, setQueries] = useState<TopQuery[]>([]);
+  const [health, setHealth] = useState<DbHealthSample[]>([]);
+  const [err, setErr] = useState<ApiError | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [top, h] = await Promise.all([api.monitor.top(windowS), api.monitor.health(windowS)]);
+      setQueries(top.queries);
+      setHealth(h.samples);
+      setErr(null);
+    } catch (e) {
+      setErr(e as ApiError);
+    } finally {
+      setLoading(false);
+    }
+  }, [windowS]);
+
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, REFRESH_MS);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  return (
+    <div className="h-screen flex flex-col overflow-hidden">
+      <header className="border-b p-4 flex items-center gap-3">
+        <Button variant="ghost" size="icon" title="Back to analyze" onClick={onBack}>
+          <ArrowLeft className="size-4" />
+        </Button>
+        <div className="flex-1">
+          <div className="font-semibold">Monitor</div>
+          <div className="text-xs text-muted-foreground">Live query stats from pg_stat_statements</div>
+        </div>
+        <div className="flex gap-1" role="group" aria-label="Time window">
+          {WINDOWS.map((w) => (
+            <Button
+              key={w.seconds}
+              variant={windowS === w.seconds ? "default" : "secondary"}
+              size="sm"
+              onClick={() => setWindowS(w.seconds)}
+            >
+              {w.label}
+            </Button>
+          ))}
+        </div>
+        <Button variant="ghost" size="icon" title="Refresh" onClick={refresh} disabled={loading}>
+          <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
+        </Button>
+      </header>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-6">
+        {err && (
+          <div
+            className="rounded-lg border-l-4 p-4"
+            style={{ borderColor: "var(--sev-error)", background: "var(--card)" }}
+          >
+            <div className="font-medium">
+              {err.title} <span className="text-xs text-muted-foreground">{err.code}</span>
+            </div>
+            {err.detail && <p className="text-sm mt-1">{err.detail}</p>}
+            {err.remediation?.summary && (
+              <p className="text-sm mt-1">
+                <b>Fix:</b> {err.remediation.summary}
+              </p>
+            )}
+          </div>
+        )}
+
+        <section className="space-y-3">
+          <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Database health</h2>
+          <DbHealth samples={health} />
+        </section>
+
+        <section className="space-y-3">
+          <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Top queries by total time</h2>
+          <div className="rounded-lg border" style={{ background: "var(--card)" }}>
+            <TopQueries queries={queries} />
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

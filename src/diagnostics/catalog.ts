@@ -369,6 +369,34 @@ const CATALOG = {
     remediation: { summary: "Confirm this is the query you intended to profile." },
   },
 
+  PGX_PG_STAT_STATEMENTS_MISSING: {
+    severity: "error",
+    exit: ExitCode.Usage,
+    title: "pg_stat_statements is not available",
+    detail: "The monitor needs the pg_stat_statements extension to see executed queries.",
+    cause:
+      "The extension is not created in this database, or its library is not in shared_preload_libraries.",
+    remediation: {
+      summary: "Add the library to shared_preload_libraries, restart, then create the extension.",
+      steps: [
+        "In postgresql.conf set: shared_preload_libraries = 'pg_stat_statements' (restart required).",
+        "Then, in the target database: CREATE EXTENSION pg_stat_statements;",
+        "Confirm with: SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements';",
+      ],
+      commands: [
+        {
+          label: "Create the extension",
+          sql: "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;",
+        },
+        {
+          label: "postgresql.conf (needs restart)",
+          shell: "# shared_preload_libraries = 'pg_stat_statements'",
+        },
+      ],
+    },
+    docsUrl: `${DOCS}/pgstatstatements.html`,
+  },
+
   PGX_PG_DRIVER_MISSING: {
     severity: "error",
     exit: ExitCode.Usage,

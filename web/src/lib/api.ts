@@ -234,6 +234,43 @@ export interface TableInfo {
   columns: string[];
 }
 
+export interface TopQuery {
+  queryid: string;
+  normalizedSql: string;
+  calls: number;
+  totalExecMs: number;
+  meanExecMs: number | null;
+  rows: number;
+  cacheHitRatio: number | null;
+  lastSeen: number;
+  latestVerdict: string | null;
+  latestWorstSeverity: Severity | null;
+}
+
+export interface QueryStatsSample {
+  bucketTs: number;
+  dCalls: number;
+  dTotalExecMs: number;
+  meanExecMs: number | null;
+  dRows: number;
+  cacheHitRatio: number | null;
+}
+
+export interface DbHealthSample {
+  bucketTs: number;
+  numbackends: number;
+  dXactCommit: number;
+  dXactRollback: number;
+  dDeadlocks: number;
+  dTupReturned: number;
+  dTupFetched: number;
+  dTupInserted: number;
+  dTupUpdated: number;
+  dTupDeleted: number;
+  dTempBytes: number;
+  cacheHitRatio: number | null;
+}
+
 // ── auth ──────────────────────────────────────────────────────────────────────
 // The server mints a per-session bearer token and hands it over in the URL
 // fragment (e.g. http://localhost:4173/#token=…). Capture it once, keep it in
@@ -290,6 +327,16 @@ export const api = {
   deleteRun: (id: string) => call(`/api/history/${id}`, { method: "DELETE" }),
   liveLocks: (body: { connection?: Record<string, unknown>; connectionId?: string }) => call<LiveLocks>("/api/locks/live", jsonInit(body)),
   diff: (beforeId: string, afterId: string) => call<DiffResult>("/api/diff", jsonInit({ beforeId, afterId })),
+  monitor: {
+    top: (windowS: number, limit = 50) =>
+      call<{ queries: TopQuery[] }>(`/api/monitor/top?window=${windowS}&limit=${limit}`),
+    health: (windowS: number) =>
+      call<{ samples: DbHealthSample[] }>(`/api/monitor/health?window=${windowS}`),
+    fingerprint: (queryid: string, windowS: number) =>
+      call<{ queryid: string; samples: QueryStatsSample[] }>(
+        `/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`,
+      ),
+  },
   export: async (runId: string, format: "markdown" | "html" | "text"): Promise<string> => {
     const res = await fetch("/api/export", withAuth(jsonInit({ runId, format })));
     if (!res.ok) throw ((await res.json().catch(() => ({}))).error ?? { code: "PGX_ERROR", title: "Export failed" }) as ApiError;

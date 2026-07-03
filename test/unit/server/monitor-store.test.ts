@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import { openMonitorStore, type StatsSample } from "../../../src/server/store/monitor.ts";
+
+const sample = (over: Partial<StatsSample> = {}): StatsSample => ({
+  queryid: "1",
+  query: "SELECT $1",
+  bucketTs: 1000,
+  dCalls: 10,
+  dTotalExecMs: 100,
+  meanExecMs: 10,
+  dRows: 50,
+  dSharedHit: 90,
+  dSharedRead: 10,
+  cacheHitRatio: 0.9,
+  dTempRead: 0,
+  dTempWritten: 0,
+  dWalBytes: 0,
+  ...over,
+});
+
+describe("openMonitorStore", () => {
+  it("seeds a default project", () => {
+    const store = openMonitorStore(":memory:");
+    const id = store.resolveProject("default");
+    expect(id).toBeTruthy();
+    expect(store.resolveProject("default")).toBe(id); // idempotent
+    store.close();
+  });
+
+  it("resolves-or-creates named projects", () => {
+    const store = openMonitorStore(":memory:");
+    const a = store.resolveProject("prod");
+    const b = store.resolveProject("prod");
+    const c = store.resolveProject("staging");
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    store.close();
+  });
+
+  it("ranks top queries by summed total exec time within the window", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+    store.upsertFingerprint(p, {
+      queryid: "1",
+      dbname: "app",
+      normalizedSql: "SELECT a",
+      seenAt: 1000,
+    });
+    store.upsertFingerprint(p, {
+      queryid: "2",
+      dbname: "app",
+      normalizedSql: "SELECT b",
+      seenAt: 1000,
+    });
+    store.insertStatsSamples(p, [
+      sample({ queryid: "1", dTotalExecMs: 100 }),
+      sample({ queryid: "2", dTotalExecMs: 500 }),
+      sample({ queryid: "1", bucketTs: 2000, dTotalExecMs: 100 }), // "1" totals 200
+    ]);
+    const top = store.topQueries(p, 0);
+    expect(top.map((t) => t.queryid)).toEqual(["2", "1"]); // 500 > 200
+    expect(top[1]?.totalExecMs).toBe(200);
+    expect(top[0]?.normalizedSql).toBe("SELECT b");
+    store.close();
+  });
+
+  it("scopes samples by project and time window", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+    store.upsertFingerprint(p, {
+      queryid: "1",
+      dbname: null,
+      normalizedSql: "SELECT a",
+      seenAt: 1000,
+    });
+    store.insertStatsSamples(p, [sample({ bucketTs: 1000 }), sample({ bucketTs: 5000 })]);
+    expect(store.fingerprintSamples(p, "1", 0)).toHaveLength(2);
+    expect(store.fingerprintSamples(p, "1", 3000)).toHaveLength(1); // only bucket 5000
+    store.close();
+  });
+
+  it("prunes samples older than a cutoff", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+    store.upsertFingerprint(p, { queryid: "1", dbname: null, normalizedSql: "x", seenAt: 1000 });
+    store.insertStatsSamples(p, [sample({ bucketTs: 1000 }), sample({ bucketTs: 9000 })]);
+    store.pruneOlderThan(5000);
+    const left = store.fingerprintSamples(p, "1", 0);
+    expect(left).toHaveLength(1);
+    expect(left[0]?.bucketTs).toBe(9000);
+    store.close();
+  });
+
+  it("stores and reads back db-health samples", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+    store.insertDbHealth(p, {
+      bucketTs: 1000,
+      numbackends: 5,
+      dXactCommit: 100,
+      dXactRollback: 2,
+      dDeadlocks: 0,
+      dTupReturned: 1000,
+      dTupFetched: 500,
+      dTupInserted: 10,
+      dTupUpdated: 5,
+      dTupDeleted: 1,
+      dTempBytes: 0,
+      cacheHitRatio: 0.99,
+    });
+    const health = store.dbHealth(p, 0);
+    expect(health).toHaveLength(1);
+    expect(health[0]?.numbackends).toBe(5);
+    expect(health[0]?.cacheHitRatio).toBeCloseTo(0.99);
+    store.close();
+  });
+});

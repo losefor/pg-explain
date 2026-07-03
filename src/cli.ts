@@ -5,6 +5,7 @@ import { runCompletion } from "./commands/completion.ts";
 import { runDiff } from "./commands/diff.ts";
 import type { EmitOptions } from "./commands/emit.ts";
 import { runLocks } from "./commands/locks.ts";
+import { runMonitor } from "./commands/monitor.ts";
 import { runRun } from "./commands/run.ts";
 import { runStudio } from "./commands/studio.ts";
 import { loadConfig } from "./config.ts";
@@ -409,6 +410,58 @@ const studioCmd = defineCommand({
   },
 });
 
+// ── monitor subcommand ────────────────────────────────────────────────────────
+
+const monitorCmd = defineCommand({
+  meta: {
+    name: "monitor",
+    description: "Continuously record a per-query time series from pg_stat_statements.",
+  },
+  args: {
+    dsn: { type: "string", description: "Connection string (or use --host/--port/… or PG* env)" },
+    host: { type: "string", description: "Server host" },
+    port: { type: "string", description: "Server port" },
+    dbname: { type: "string", alias: "d", description: "Database name" },
+    user: { type: "string", alias: "U", description: "Role name (a read-only role is enough)" },
+    sslmode: { type: "string", description: "disable | require | verify-ca | verify-full" },
+    sslrootcert: { type: "string", description: "Path to a CA certificate (PEM)" },
+    "connect-timeout": { type: "string", default: "10s", description: "Connection timeout" },
+    interval: { type: "string", default: "60s", description: "Polling interval (e.g. 30s, 2min)" },
+    project: { type: "string", default: "default", description: "Project name to record under" },
+    retention: { type: "string", default: "14d", description: "Prune samples older than this" },
+    once: {
+      type: "boolean",
+      description: "Run one baseline→interval→delta cycle and exit (for cron)",
+    },
+    debug: { type: "boolean", description: "Print stack traces on internal errors" },
+  },
+  async run({ args }) {
+    try {
+      applyGlobalFlags(args);
+      const connection: ConnectionOptions = {
+        connectTimeoutMs: parseDurationMs(args["connect-timeout"]),
+      };
+      if (args.dsn) connection.dsn = args.dsn;
+      if (args.host) connection.host = args.host;
+      if (args.port) connection.port = Number(args.port);
+      if (args.dbname) connection.database = args.dbname;
+      if (args.user) connection.user = args.user;
+      if (args.sslmode) connection.sslmode = args.sslmode;
+      if (args.sslrootcert) connection.sslrootcert = args.sslrootcert;
+
+      process.exitCode = await runMonitor({
+        connection,
+        intervalMs: parseDurationMs(args.interval),
+        project: args.project,
+        once: !!args.once,
+        retentionMs: parseDurationMs(args.retention),
+      });
+    } catch (err) {
+      process.exitCode = handleFatal(err);
+    }
+  },
+});
+
 // ── main (analyze) command ────────────────────────────────────────────────────
 
 const main = defineCommand({
@@ -466,7 +519,9 @@ if (argv[0] === "completion") {
           ? runMain(locksCmd, { rawArgs: argv.slice(1) })
           : argv[0] === "studio"
             ? runMain(studioCmd, { rawArgs: argv.slice(1) })
-            : runMain(main, { rawArgs: argv });
+            : argv[0] === "monitor"
+              ? runMain(monitorCmd, { rawArgs: argv.slice(1) })
+              : runMain(main, { rawArgs: argv });
 
   started.catch((err) => {
     process.exitCode = handleFatal(err);

@@ -170,12 +170,12 @@ function matchDollarTag(sql: string, start: number): string | null {
   return m ? m[0] : null;
 }
 
-/** Parse a duration like "60s", "500ms", "2min", or a bare integer (ms) into ms. */
+/** Parse a duration like "60s", "500ms", "2min", "12h", "14d", or a bare integer (ms) into ms. */
 export function parseDurationMs(value: string): number {
-  const m = /^(\d+(?:\.\d+)?)\s*(ms|s|min|m|h)?$/.exec(value.trim());
+  const m = /^(\d+(?:\.\d+)?)\s*(ms|s|min|m|h|d)?$/.exec(value.trim());
   if (!m?.[1])
     throw opError("PGX_INVALID_EXPLAIN_OPTION", {
-      detail: `Invalid duration '${value}'. Use e.g. 60s, 500ms, 2min.`,
+      detail: `Invalid duration '${value}'. Use e.g. 60s, 500ms, 2min, 14d.`,
     });
   const n = Number(m[1]);
   switch (m[2]) {
@@ -186,6 +186,8 @@ export function parseDurationMs(value: string): number {
       return Math.round(n * 60_000);
     case "h":
       return Math.round(n * 3_600_000);
+    case "d":
+      return Math.round(n * 86_400_000);
     default:
       return Math.round(n); // ms or bare integer
   }

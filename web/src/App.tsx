@@ -3,7 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tab } from "@/components/ui/tab";
 import { Toaster, toast } from "@/components/ui/toast";
-import { ChevronDown, ChevronRight, Lock, Moon, PanelLeft, Settings as SettingsIcon, Sun } from "lucide-react";
+import { Activity, ChevronDown, ChevronRight, Lock, Moon, PanelLeft, Settings as SettingsIcon, Sun } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { format as formatSqlText } from "sql-formatter";
 import { CodeEditor, type CodeEditorHandle } from "./components/CodeEditor.tsx";
@@ -13,6 +13,7 @@ import { Results } from "./components/Results.tsx";
 import { ScriptResults } from "./components/ScriptResults.tsx";
 import { SettingsPanel } from "./components/SettingsPanel.tsx";
 import { api, type ApiError, type ConnectionPublic, type DiffResult, type LiveLocks, type RelationStat, type Report, type RunSummary, type ScriptAnalysis, type Settings, type TableInfo } from "./lib/api.ts";
+import { MonitorView } from "./monitor/MonitorView.tsx";
 import { SEV_COLOR } from "./lib/severity.ts";
 import { collectRelations, isScripty } from "./lib/utils.ts";
 
@@ -20,6 +21,7 @@ const MANUAL_CONN = "__manual__";
 
 export function App() {
   const [dark, setDark] = useState(() => localStorage.getItem("theme") === "dark");
+  const [view, setView] = useState<"analyze" | "monitor">("analyze");
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -228,6 +230,8 @@ export function App() {
     }
   };
 
+  if (view === "monitor") return <MonitorView onBack={() => setView("analyze")} />;
+
   return (
     <div className={`h-screen grid overflow-hidden ${sidebarOpen ? "grid-cols-1 md:grid-cols-[260px_1fr]" : "grid-cols-1"}`}>
       {sidebarOpen && (
@@ -252,6 +256,14 @@ export function App() {
             onClick={() => setDark((v) => !v)}
           >
             {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Monitor (live DB query stats)"
+            onClick={() => setView("monitor")}
+          >
+            <Activity className="size-4" />
           </Button>
           <Button
             variant="ghost"
