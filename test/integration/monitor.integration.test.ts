@@ -89,6 +89,49 @@ describe(`monitor collector against PostgreSQL ${VERSION}`, () => {
     store.close();
   }, 60_000);
 
+  it("emits a plan-shape regression event when an index appears", async () => {
+    const conn = { dsn, connectTimeoutMs: 10_000 };
+    const store = openMonitorStore(":memory:");
+    const projectId = store.resolveProject("default");
+    const versionNum = await serverVersionNum(conn);
+    const collector = createCollector({
+      conn,
+      store,
+      projectId,
+      versionNum,
+      dbname: "test",
+      config: DEFAULT_CONFIG,
+      // small cooldown so the second capture isn't suppressed
+      sampling: { maxPerTick: 5, cooldownMs: 0, topN: 20 },
+    });
+
+    const client = new pg.Client({ connectionString: dsn });
+    await client.connect();
+    // A selective table (distinct names) so an index genuinely flips the plan
+    // shape for an equality — unlike `widget`, whose name is constant.
+    await client.query("CREATE TABLE reg (id int primary key, name text)");
+    await client.query("INSERT INTO reg SELECT g, 'n' || g FROM generate_series(1, 20000) g");
+    await client.query("ANALYZE reg");
+
+    const q = "SELECT * FROM reg WHERE name = $1";
+    await client.query(q, ["n1"]);
+    await collector.tick(1000); // baseline
+    await client.query(q, ["n1"]);
+    await collector.tick(2000); // first capture (seq scan, no index) — no event yet
+
+    // Add the index → the generic plan for the equality now uses it → shape changes.
+    await client.query("CREATE INDEX reg_name ON reg(name)");
+    await client.query("ANALYZE reg");
+    await client.query(q, ["n1"]);
+    await collector.tick(3000); // re-capture → plan shape changed
+
+    const events = store.listEvents(projectId, 0);
+    expect(events.some((e) => e.kind === "plan_shape")).toBe(true);
+    await client.query("DROP TABLE reg");
+    await client.end();
+    store.close();
+  }, 60_000);
+
   it("throws PGX_PG_STAT_STATEMENTS_MISSING when the extension is absent", async () => {
     const conn = { dsn: plainDsn, connectTimeoutMs: 10_000 };
     expect(await extensionPresent(conn)).toBe(false);

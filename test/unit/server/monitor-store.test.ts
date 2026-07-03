@@ -91,6 +91,48 @@ describe("openMonitorStore", () => {
     store.close();
   });
 
+  it("records capture state and returns it for a fingerprint", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+    store.upsertFingerprint(p, {
+      queryid: "1",
+      dbname: null,
+      normalizedSql: "SELECT a",
+      seenAt: 100,
+    });
+    expect(store.captureStates(p, ["1"])["1"]?.lastCaptured ?? null).toBeNull();
+
+    store.updateFingerprintCapture(p, "1", {
+      planSource: "cost-only",
+      report: { verdict: "ok", diagnostics: [] },
+      verdict: "ok",
+      worstSeverity: null,
+      planText: "[{}]",
+      planSignature: "Seq Scan",
+      captureMeanMs: 12.5,
+      capturedAt: 500,
+    });
+    expect(store.captureStates(p, ["1"])["1"]?.lastCaptured).toBe(500);
+    const fp = store.getFingerprint(p, "1");
+    expect(fp?.planSource).toBe("cost-only");
+    expect(fp?.planSignature).toBe("Seq Scan");
+    expect(fp?.captureMeanMs).toBe(12.5);
+    expect(fp?.report).toEqual({ verdict: "ok", diagnostics: [] });
+    store.close();
+  });
+
+  it("stores and lists regression events newest-first, prunable by ts", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+    store.insertEvent(p, { queryid: "1", ts: 1000, kind: "slower", detail: "up 60%" });
+    store.insertEvent(p, { queryid: "1", ts: 3000, kind: "plan_shape", detail: "A → B" });
+    const events = store.listEvents(p, 0);
+    expect(events.map((e) => e.kind)).toEqual(["plan_shape", "slower"]); // newest first
+    store.pruneOlderThan(2000);
+    expect(store.listEvents(p, 0).map((e) => e.kind)).toEqual(["plan_shape"]);
+    store.close();
+  });
+
   it("stores and reads back db-health samples", () => {
     const store = openMonitorStore(":memory:");
     const p = store.resolveProject("default");

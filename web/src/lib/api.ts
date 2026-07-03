@@ -269,6 +269,14 @@ export interface MonitorFingerprint {
   report: Report | null;
 }
 
+export interface RegressionEvent {
+  id: number;
+  queryid: string;
+  ts: number;
+  kind: "plan_shape" | "new_finding" | "slower";
+  detail: string;
+}
+
 export interface DbHealthSample {
   bucketTs: number;
   numbackends: number;
@@ -345,6 +353,8 @@ export const api = {
       call<{ queries: TopQuery[] }>(`/api/monitor/top?window=${windowS}&limit=${limit}`),
     health: (windowS: number) =>
       call<{ samples: DbHealthSample[] }>(`/api/monitor/health?window=${windowS}`),
+    events: (windowS: number) =>
+      call<{ events: RegressionEvent[] }>(`/api/monitor/events?window=${windowS}`),
     fingerprint: (queryid: string, windowS: number) =>
       call<{ fingerprint: MonitorFingerprint; samples: QueryStatsSample[] }>(
         `/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`,

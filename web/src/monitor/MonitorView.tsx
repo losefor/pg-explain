@@ -1,9 +1,16 @@
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { api, type ApiError, type DbHealthSample, type TopQuery } from "../lib/api.ts";
+import {
+  api,
+  type ApiError,
+  type DbHealthSample,
+  type RegressionEvent,
+  type TopQuery,
+} from "../lib/api.ts";
 import { DbHealth } from "./DbHealth.tsx";
 import { FingerprintDetail } from "./FingerprintDetail.tsx";
+import { Regressions } from "./Regressions.tsx";
 import { TopQueries } from "./TopQueries.tsx";
 
 const WINDOWS: { label: string; seconds: number }[] = [
@@ -20,6 +27,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const [windowS, setWindowS] = useState(3600);
   const [queries, setQueries] = useState<TopQuery[]>([]);
   const [health, setHealth] = useState<DbHealthSample[]>([]);
+  const [events, setEvents] = useState<RegressionEvent[]>([]);
   const [err, setErr] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -27,9 +35,14 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [top, h] = await Promise.all([api.monitor.top(windowS), api.monitor.health(windowS)]);
+      const [top, h, ev] = await Promise.all([
+        api.monitor.top(windowS),
+        api.monitor.health(windowS),
+        api.monitor.events(windowS),
+      ]);
       setQueries(top.queries);
       setHealth(h.samples);
+      setEvents(ev.events);
       setErr(null);
     } catch (e) {
       setErr(e as ApiError);
@@ -37,6 +50,8 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
       setLoading(false);
     }
   }, [windowS]);
+
+  const regressedIds = new Set(events.map((e) => e.queryid));
 
   useEffect(() => {
     refresh();
@@ -100,10 +115,17 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
           <DbHealth samples={health} />
         </section>
 
+        {events.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Regressions</h2>
+            <Regressions events={events} onSelect={setSelected} />
+          </section>
+        )}
+
         <section className="space-y-3">
           <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Top queries by total time</h2>
           <div className="rounded-lg border" style={{ background: "var(--card)" }}>
-            <TopQueries queries={queries} onSelect={setSelected} />
+            <TopQueries queries={queries} onSelect={setSelected} regressedIds={regressedIds} />
           </div>
         </section>
       </div>

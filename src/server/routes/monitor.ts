@@ -32,6 +32,13 @@ export function monitorRoutes(store: MonitorStore): Hono {
     c.json({ samples: store.dbHealth(projectId(c.req.query("project")), since(c, Date.now())) }),
   );
 
+  api.get("/api/monitor/events", (c) => {
+    const limit = Math.min(Number(c.req.query("limit")) || 100, 500);
+    return c.json({
+      events: store.listEvents(projectId(c.req.query("project")), since(c, Date.now()), limit),
+    });
+  });
+
   api.get("/api/monitor/fingerprints/:queryid", (c) => {
     const pid = projectId(c.req.query("project"));
     const queryid = c.req.param("queryid");

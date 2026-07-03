@@ -72,8 +72,21 @@ export interface MonitorStore {
   ): Record<string, { lastCaptured: number | null }>;
   updateFingerprintCapture(projectId: string, queryid: string, c: CaptureUpdate): void;
   getFingerprint(projectId: string, queryid: string): FingerprintDetail | null;
+  insertEvent(projectId: string, e: RegressionEventInput): void;
+  listEvents(projectId: string, sinceTs: number, limit?: number): RegressionEventRow[];
   pruneOlderThan(cutoffTs: number): void;
   close(): void;
+}
+
+export interface RegressionEventInput {
+  queryid: string;
+  ts: number;
+  kind: string;
+  detail: string;
+}
+
+export interface RegressionEventRow extends RegressionEventInput {
+  id: number;
 }
 
 export interface FingerprintUpsert {
@@ -90,6 +103,7 @@ export interface CaptureUpdate {
   worstSeverity: string | null;
   planText: string | null;
   planSignature: string | null;
+  captureMeanMs: number | null;
   capturedAt: number;
 }
 
@@ -102,6 +116,7 @@ export interface FingerprintDetail {
   latestWorstSeverity: string | null;
   planSource: string | null;
   planSignature: string | null;
+  captureMeanMs: number | null;
   lastCaptured: number | null;
   report: Record<string, unknown> | null;
 }
@@ -138,6 +153,12 @@ CREATE TABLE IF NOT EXISTS db_health_samples (
   d_tup_updated INTEGER, d_tup_deleted INTEGER, d_temp_bytes INTEGER, cache_hit_ratio REAL
 );
 CREATE INDEX IF NOT EXISTS idx_dhs_ts ON db_health_samples(project_id, bucket_ts);
+CREATE TABLE IF NOT EXISTS regression_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL, queryid TEXT NOT NULL, ts INTEGER NOT NULL,
+  kind TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON regression_events(project_id, ts DESC);
 `;
 
 /** Open (and migrate) the monitor tables in the shared studio SQLite database. */
@@ -147,6 +168,12 @@ export function openMonitorStore(file?: string): MonitorStore {
   db.pragma("journal_mode = WAL");
   db.pragma("busy_timeout = 5000"); // two processes; only the collector writes
   db.exec(SCHEMA);
+
+  // Migrate DBs created before Phase 4 (the mean recorded at capture time, for
+  // detecting later timing regressions) — mirrors the ALTER pattern in sqlite.ts.
+  const fpCols = db.prepare("PRAGMA table_info(query_fingerprints)").all() as { name: string }[];
+  if (!fpCols.some((c) => c.name === "capture_mean_ms"))
+    db.exec("ALTER TABLE query_fingerprints ADD COLUMN capture_mean_ms REAL");
 
   // Seed a default project so single-project use needs no setup.
   const seedDefault = (): void => {
@@ -287,7 +314,7 @@ export function openMonitorStore(file?: string): MonitorStore {
            latest_plan_source = @planSource, latest_report = @report,
            latest_verdict = @verdict, latest_worst_severity = @worstSeverity,
            latest_plan_text = @planText, plan_signature = @planSignature,
-           last_captured = @capturedAt
+           capture_mean_ms = @captureMeanMs, last_captured = @capturedAt
          WHERE project_id = @projectId AND queryid = @queryid`,
       ).run({
         projectId,
@@ -298,8 +325,30 @@ export function openMonitorStore(file?: string): MonitorStore {
         worstSeverity: c.worstSeverity,
         planText: c.planText ?? null,
         planSignature: c.planSignature ?? null,
+        captureMeanMs: c.captureMeanMs ?? null,
         capturedAt: c.capturedAt,
       });
+    },
+
+    insertEvent: (projectId, e) => {
+      db.prepare(
+        "INSERT INTO regression_events (project_id, queryid, ts, kind, detail) VALUES (?, ?, ?, ?, ?)",
+      ).run(projectId, e.queryid, e.ts, e.kind, e.detail);
+    },
+
+    listEvents: (projectId, sinceTs, limit = 100) => {
+      const rows = db
+        .prepare(
+          "SELECT id, queryid, ts, kind, detail FROM regression_events WHERE project_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
+        )
+        .all(projectId, sinceTs, limit) as Row[];
+      return rows.map((r) => ({
+        id: r.id as number,
+        queryid: r.queryid as string,
+        ts: Number(r.ts),
+        kind: r.kind as string,
+        detail: r.detail as string,
+      }));
     },
 
     getFingerprint: (projectId, queryid) => {
@@ -316,6 +365,7 @@ export function openMonitorStore(file?: string): MonitorStore {
         latestWorstSeverity: (r.latest_worst_severity as string) ?? null,
         planSource: (r.latest_plan_source as string) ?? null,
         planSignature: (r.plan_signature as string) ?? null,
+        captureMeanMs: r.capture_mean_ms == null ? null : Number(r.capture_mean_ms),
         lastCaptured: r.last_captured == null ? null : Number(r.last_captured),
         report: r.latest_report ? JSON.parse(r.latest_report as string) : null,
       };
@@ -324,6 +374,7 @@ export function openMonitorStore(file?: string): MonitorStore {
     pruneOlderThan: (cutoffTs) => {
       db.prepare("DELETE FROM query_stats_samples WHERE bucket_ts < ?").run(cutoffTs);
       db.prepare("DELETE FROM db_health_samples WHERE bucket_ts < ?").run(cutoffTs);
+      db.prepare("DELETE FROM regression_events WHERE ts < ?").run(cutoffTs);
     },
 
     close: () => db.close(),

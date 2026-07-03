@@ -17,6 +17,7 @@ import {
   snapshotDatabase,
   snapshotStatements,
 } from "./pgss.ts";
+import { DEFAULT_REGRESS_PCT, detectRegressions, findingKeysFromReport } from "./regressions.ts";
 import { DEFAULT_SAMPLING, type SamplingConfig, selectForCapture } from "./sampling.ts";
 
 export interface CollectorContext {
@@ -78,13 +79,15 @@ export function createCollector(ctx: CollectorContext): Collector {
 }
 
 /**
- * Cost-only-capture a bounded set of novel/hot fingerprints, analyze each plan, and
- * persist the findings. Never throws — a capture failure is recorded as an attempt
- * (so it isn't retried every tick) and the tick continues.
+ * Cost-only-capture a bounded set of novel/hot fingerprints, analyze each plan,
+ * persist the findings, and emit a regression event when the plan shape changes,
+ * a new finding appears, or the mean time regresses vs the last capture. Never
+ * throws — a capture failure is recorded as an attempt (so it isn't retried every
+ * tick) and the tick continues.
  */
 async function capturePlans(
   ctx: CollectorContext,
-  deltas: { queryid: string; query: string; dTotalExecMs: number }[],
+  deltas: { queryid: string; query: string; dTotalExecMs: number; meanExecMs: number | null }[],
   now: number,
 ): Promise<void> {
   if (deltas.length === 0) return;
@@ -92,6 +95,7 @@ async function capturePlans(
     ctx.projectId,
     deltas.map((d) => d.queryid),
   );
+  const meanByQueryid = new Map(deltas.map((d) => [d.queryid, d.meanExecMs]));
   const candidates = deltas.map((d) => ({
     queryid: d.queryid,
     normalizedSql: d.query,
@@ -100,8 +104,28 @@ async function capturePlans(
   }));
 
   for (const c of selectForCapture(candidates, now, ctx.sampling)) {
+    const newMean = meanByQueryid.get(c.queryid) ?? null;
+    const prev = ctx.store.getFingerprint(ctx.projectId, c.queryid);
     try {
       const cap = await capturePlan(ctx.conn, c.normalizedSql, ctx.versionNum, ctx.config);
+      if (cap.planSource && prev) {
+        for (const e of detectRegressions({
+          oldSignature: prev.planSignature,
+          newSignature: cap.planSignature ?? null,
+          oldFindingKeys: findingKeysFromReport(prev.report),
+          newFindingKeys: findingKeysFromReport(cap.report ?? null),
+          oldMeanMs: prev.captureMeanMs,
+          newMeanMs: newMean,
+          regressPct: DEFAULT_REGRESS_PCT,
+        })) {
+          ctx.store.insertEvent(ctx.projectId, {
+            queryid: c.queryid,
+            ts: now,
+            kind: e.kind,
+            detail: e.detail,
+          });
+        }
+      }
       ctx.store.updateFingerprintCapture(ctx.projectId, c.queryid, {
         planSource: cap.planSource,
         report: cap.report ?? null,
@@ -109,6 +133,7 @@ async function capturePlans(
         worstSeverity: cap.worstSeverity ?? null,
         planText: cap.planText ?? null,
         planSignature: cap.planSignature ?? null,
+        captureMeanMs: cap.planSource ? newMean : (prev?.captureMeanMs ?? null),
         capturedAt: now,
       });
     } catch {
@@ -120,6 +145,7 @@ async function capturePlans(
         worstSeverity: null,
         planText: null,
         planSignature: null,
+        captureMeanMs: prev?.captureMeanMs ?? null,
         capturedAt: now,
       });
     }

@@ -6,9 +6,11 @@ import { count, ms, pct } from "./format.ts";
 export function TopQueries({
   queries,
   onSelect,
+  regressedIds,
 }: {
   queries: TopQuery[];
   onSelect: (queryid: string) => void;
+  regressedIds?: Set<string>;
 }) {
   if (queries.length === 0) {
     return (
@@ -48,6 +50,15 @@ export function TopQueries({
                     />
                   )}
                   <code className="truncate block text-xs">{q.normalizedSql}</code>
+                  {regressedIds?.has(q.queryid) && (
+                    <span
+                      className="text-[10px] font-medium rounded px-1 py-0.5 shrink-0"
+                      style={{ background: "var(--sev-warn)", color: "white" }}
+                      title="Recent regression"
+                    >
+                      ⚠ regressed
+                    </span>
+                  )}
                 </div>
               </td>
               <td className="py-2 px-2 text-right tabular-nums font-medium">{ms(q.totalExecMs)}</td>
