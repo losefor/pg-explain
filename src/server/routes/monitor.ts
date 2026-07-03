@@ -35,8 +35,12 @@ export function monitorRoutes(store: MonitorStore): Hono {
   api.get("/api/monitor/fingerprints/:queryid", (c) => {
     const pid = projectId(c.req.query("project"));
     const queryid = c.req.param("queryid");
+    const fingerprint = store.getFingerprint(pid, queryid);
+    if (!fingerprint) {
+      return c.json({ error: { code: "PGX_NOT_FOUND", title: "No such query fingerprint" } }, 404);
+    }
     return c.json({
-      queryid,
+      fingerprint,
       samples: store.fingerprintSamples(pid, queryid, since(c, Date.now())),
     });
   });

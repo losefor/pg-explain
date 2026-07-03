@@ -1,9 +1,11 @@
 import pg from "pg";
 import { GenericContainer, type StartedTestContainer, Wait } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG } from "../../src/config.ts";
 import { AppError } from "../../src/diagnostics/diagnostic.ts";
 import { createCollector, runCollector } from "../../src/monitor/collector.ts";
 import { extensionPresent, serverVersionNum } from "../../src/monitor/pgss.ts";
+import { DEFAULT_SAMPLING } from "../../src/monitor/sampling.ts";
 import { openMonitorStore } from "../../src/server/store/monitor.ts";
 
 const VERSION = process.env.PGEXPLAIN_IT_PG_VERSIONS?.split(",")[0]?.trim() ?? "16";
@@ -42,7 +44,15 @@ describe(`monitor collector against PostgreSQL ${VERSION}`, () => {
     const store = openMonitorStore(":memory:");
     const projectId = store.resolveProject("default");
     const versionNum = await serverVersionNum(conn);
-    const collector = createCollector({ conn, store, projectId, versionNum, dbname: "test" });
+    const collector = createCollector({
+      conn,
+      store,
+      projectId,
+      versionNum,
+      dbname: "test",
+      config: DEFAULT_CONFIG,
+      sampling: DEFAULT_SAMPLING,
+    });
 
     const client = new pg.Client({ connectionString: dsn });
     await client.connect();
@@ -53,10 +63,11 @@ describe(`monitor collector against PostgreSQL ${VERSION}`, () => {
     await collector.tick(1000); // baseline (widget fingerprint now known)
 
     // More activity between the two snapshots → this is what becomes the delta.
-    for (let i = 1; i <= 5; i++) await client.query("SELECT count(*) FROM widget WHERE id = $1", [i]);
-    await client.end();
+    for (let i = 1; i <= 5; i++)
+      await client.query("SELECT count(*) FROM widget WHERE id = $1", [i]);
+    const before = (await client.query("SELECT count(*)::int AS n FROM widget")).rows[0]?.n;
 
-    await collector.tick(2000); // deltas
+    await collector.tick(2000); // deltas + cost-only plan capture
 
     const top = store.topQueries(projectId, 0);
     expect(top.length).toBeGreaterThan(0);
@@ -65,6 +76,16 @@ describe(`monitor collector against PostgreSQL ${VERSION}`, () => {
     expect(widget).toBeDefined();
     expect(widget?.calls ?? 0).toBeGreaterThanOrEqual(5);
     expect(widget?.totalExecMs ?? -1).toBeGreaterThanOrEqual(0);
+
+    // Phase 2: the fingerprint was cost-only-EXPLAINed (GENERIC_PLAN on PG16+) and
+    // analyzed — a report with a plan tree exists — WITHOUT executing the query.
+    const fp = store.getFingerprint(projectId, widget?.queryid ?? "");
+    expect(fp?.planSource).toBe("cost-only");
+    expect(fp?.report).toBeTruthy();
+    expect((fp?.report as { plan?: unknown })?.plan).toBeTruthy();
+    const after = (await client.query("SELECT count(*)::int AS n FROM widget")).rows[0]?.n;
+    expect(after).toBe(before); // nothing executed
+    await client.end();
     store.close();
   }, 60_000);
 
@@ -82,7 +103,8 @@ describe(`monitor collector against PostgreSQL ${VERSION}`, () => {
         retentionMs: 1_000_000,
       }),
     ).rejects.toSatisfy(
-      (e: unknown) => e instanceof AppError && e.diagnostic.code === "PGX_PG_STAT_STATEMENTS_MISSING",
+      (e: unknown) =>
+        e instanceof AppError && e.diagnostic.code === "PGX_PG_STAT_STATEMENTS_MISSING",
     );
     store.close();
   }, 60_000);

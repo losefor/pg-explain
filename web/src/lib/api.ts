@@ -256,6 +256,19 @@ export interface QueryStatsSample {
   cacheHitRatio: number | null;
 }
 
+export interface MonitorFingerprint {
+  queryid: string;
+  normalizedSql: string;
+  firstSeen: number;
+  lastSeen: number;
+  latestVerdict: string | null;
+  latestWorstSeverity: Severity | null;
+  planSource: "cost-only" | "auto_explain" | null;
+  planSignature: string | null;
+  lastCaptured: number | null;
+  report: Report | null;
+}
+
 export interface DbHealthSample {
   bucketTs: number;
   numbackends: number;
@@ -333,7 +346,7 @@ export const api = {
     health: (windowS: number) =>
       call<{ samples: DbHealthSample[] }>(`/api/monitor/health?window=${windowS}`),
     fingerprint: (queryid: string, windowS: number) =>
-      call<{ queryid: string; samples: QueryStatsSample[] }>(
+      call<{ fingerprint: MonitorFingerprint; samples: QueryStatsSample[] }>(
         `/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`,
       ),
   },

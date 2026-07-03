@@ -4,10 +4,12 @@
  * persists per-interval deltas. The first tick only establishes a baseline (no
  * samples) — a documented tradeoff of not persisting raw snapshots across restarts.
  */
+import { DEFAULT_CONFIG, type PgExplainConfig } from "../config.ts";
 import type { ConnectionOptions } from "../db/client.ts";
 import { opError } from "../diagnostics/catalog.ts";
 import type { MonitorStore } from "../server/store/monitor.ts";
 import { logError, logInfo, logVerbose } from "../util/log.ts";
+import { capturePlan } from "./capture.ts";
 import { diffDbHealth, diffStatements, type PgStatDbRow, type PgssRow } from "./deltas.ts";
 import {
   extensionPresent,
@@ -15,6 +17,7 @@ import {
   snapshotDatabase,
   snapshotStatements,
 } from "./pgss.ts";
+import { DEFAULT_SAMPLING, type SamplingConfig, selectForCapture } from "./sampling.ts";
 
 export interface CollectorContext {
   conn: ConnectionOptions;
@@ -22,6 +25,8 @@ export interface CollectorContext {
   projectId: string;
   versionNum: number;
   dbname: string | null;
+  config: PgExplainConfig;
+  sampling: SamplingConfig;
 }
 
 export interface Collector {
@@ -66,9 +71,59 @@ export function createCollector(ctx: CollectorContext): Collector {
       }
       prevDb = dbRow;
 
+      await capturePlans(ctx, deltas, now);
       return { samples: deltas.length };
     },
   };
+}
+
+/**
+ * Cost-only-capture a bounded set of novel/hot fingerprints, analyze each plan, and
+ * persist the findings. Never throws — a capture failure is recorded as an attempt
+ * (so it isn't retried every tick) and the tick continues.
+ */
+async function capturePlans(
+  ctx: CollectorContext,
+  deltas: { queryid: string; query: string; dTotalExecMs: number }[],
+  now: number,
+): Promise<void> {
+  if (deltas.length === 0) return;
+  const states = ctx.store.captureStates(
+    ctx.projectId,
+    deltas.map((d) => d.queryid),
+  );
+  const candidates = deltas.map((d) => ({
+    queryid: d.queryid,
+    normalizedSql: d.query,
+    totalExecMsThisTick: d.dTotalExecMs,
+    lastCaptured: states[d.queryid]?.lastCaptured ?? null,
+  }));
+
+  for (const c of selectForCapture(candidates, now, ctx.sampling)) {
+    try {
+      const cap = await capturePlan(ctx.conn, c.normalizedSql, ctx.versionNum, ctx.config);
+      ctx.store.updateFingerprintCapture(ctx.projectId, c.queryid, {
+        planSource: cap.planSource,
+        report: cap.report ?? null,
+        verdict: cap.verdict ?? null,
+        worstSeverity: cap.worstSeverity ?? null,
+        planText: cap.planText ?? null,
+        planSignature: cap.planSignature ?? null,
+        capturedAt: now,
+      });
+    } catch {
+      // Record the attempt so a persistently-failing query isn't retried every tick.
+      ctx.store.updateFingerprintCapture(ctx.projectId, c.queryid, {
+        planSource: null,
+        report: null,
+        verdict: null,
+        worstSeverity: null,
+        planText: null,
+        planSignature: null,
+        capturedAt: now,
+      });
+    }
+  }
 }
 
 export interface RunCollectorOptions {
@@ -79,6 +134,9 @@ export interface RunCollectorOptions {
   /** Single self-contained cycle (baseline → wait interval → delta → exit). For cron/tests. */
   once: boolean;
   retentionMs: number;
+  /** Advisor config for per-fingerprint analysis (defaults to DEFAULT_CONFIG). */
+  config?: PgExplainConfig;
+  sampling?: SamplingConfig;
   /** Abort to stop the long-running loop (SIGINT/SIGTERM in the CLI). */
   signal?: AbortSignal;
   now?: () => number;
@@ -96,6 +154,8 @@ export async function runCollector(opts: RunCollectorOptions): Promise<void> {
     projectId,
     versionNum,
     dbname: opts.conn.database ?? null,
+    config: opts.config ?? DEFAULT_CONFIG,
+    sampling: opts.sampling ?? DEFAULT_SAMPLING,
   });
 
   const prune = (): void => opts.store.pruneOlderThan(now() - opts.retentionMs);

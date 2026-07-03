@@ -65,6 +65,13 @@ export interface MonitorStore {
   topQueries(projectId: string, sinceTs: number, limit?: number): TopQuery[];
   fingerprintSamples(projectId: string, queryid: string, sinceTs: number): StatsSample[];
   dbHealth(projectId: string, sinceTs: number): DbHealthSample[];
+  /** Capture state (last_captured) for a set of queryids — drives sampling. */
+  captureStates(
+    projectId: string,
+    queryids: string[],
+  ): Record<string, { lastCaptured: number | null }>;
+  updateFingerprintCapture(projectId: string, queryid: string, c: CaptureUpdate): void;
+  getFingerprint(projectId: string, queryid: string): FingerprintDetail | null;
   pruneOlderThan(cutoffTs: number): void;
   close(): void;
 }
@@ -74,6 +81,29 @@ export interface FingerprintUpsert {
   dbname: string | null;
   normalizedSql: string;
   seenAt: number;
+}
+
+export interface CaptureUpdate {
+  planSource: string | null;
+  report: Record<string, unknown> | null;
+  verdict: string | null;
+  worstSeverity: string | null;
+  planText: string | null;
+  planSignature: string | null;
+  capturedAt: number;
+}
+
+export interface FingerprintDetail {
+  queryid: string;
+  normalizedSql: string;
+  firstSeen: number;
+  lastSeen: number;
+  latestVerdict: string | null;
+  latestWorstSeverity: string | null;
+  planSource: string | null;
+  planSignature: string | null;
+  lastCaptured: number | null;
+  report: Record<string, unknown> | null;
 }
 
 type Row = Record<string, unknown>;
@@ -231,6 +261,64 @@ export function openMonitorStore(file?: string): MonitorStore {
         )
         .all(projectId, sinceTs) as Row[];
       return rows.map(toDbHealth);
+    },
+
+    captureStates: (projectId, queryids) => {
+      const out: Record<string, { lastCaptured: number | null }> = {};
+      if (queryids.length === 0) return out;
+      const placeholders = queryids.map(() => "?").join(",");
+      const rows = db
+        .prepare(
+          `SELECT queryid, last_captured FROM query_fingerprints
+           WHERE project_id = ? AND queryid IN (${placeholders})`,
+        )
+        .all(projectId, ...queryids) as Row[];
+      for (const r of rows) {
+        out[r.queryid as string] = {
+          lastCaptured: r.last_captured == null ? null : Number(r.last_captured),
+        };
+      }
+      return out;
+    },
+
+    updateFingerprintCapture: (projectId, queryid, c) => {
+      db.prepare(
+        `UPDATE query_fingerprints SET
+           latest_plan_source = @planSource, latest_report = @report,
+           latest_verdict = @verdict, latest_worst_severity = @worstSeverity,
+           latest_plan_text = @planText, plan_signature = @planSignature,
+           last_captured = @capturedAt
+         WHERE project_id = @projectId AND queryid = @queryid`,
+      ).run({
+        projectId,
+        queryid,
+        planSource: c.planSource,
+        report: c.report ? JSON.stringify(c.report) : null,
+        verdict: c.verdict,
+        worstSeverity: c.worstSeverity,
+        planText: c.planText ?? null,
+        planSignature: c.planSignature ?? null,
+        capturedAt: c.capturedAt,
+      });
+    },
+
+    getFingerprint: (projectId, queryid) => {
+      const r = db
+        .prepare("SELECT * FROM query_fingerprints WHERE project_id = ? AND queryid = ?")
+        .get(projectId, queryid) as Row | undefined;
+      if (!r) return null;
+      return {
+        queryid: r.queryid as string,
+        normalizedSql: r.normalized_sql as string,
+        firstSeen: Number(r.first_seen),
+        lastSeen: Number(r.last_seen),
+        latestVerdict: (r.latest_verdict as string) ?? null,
+        latestWorstSeverity: (r.latest_worst_severity as string) ?? null,
+        planSource: (r.latest_plan_source as string) ?? null,
+        planSignature: (r.plan_signature as string) ?? null,
+        lastCaptured: r.last_captured == null ? null : Number(r.last_captured),
+        report: r.latest_report ? JSON.parse(r.latest_report as string) : null,
+      };
     },
 
     pruneOlderThan: (cutoffTs) => {

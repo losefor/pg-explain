@@ -3,7 +3,13 @@ import type { TopQuery } from "../lib/api.ts";
 import { count, ms, pct } from "./format.ts";
 
 /** Queries ranked by total execution time over the window — the load hotspots. */
-export function TopQueries({ queries }: { queries: TopQuery[] }) {
+export function TopQueries({
+  queries,
+  onSelect,
+}: {
+  queries: TopQuery[];
+  onSelect: (queryid: string) => void;
+}) {
   if (queries.length === 0) {
     return (
       <div className="text-sm text-muted-foreground p-6 text-center">
@@ -27,7 +33,11 @@ export function TopQueries({ queries }: { queries: TopQuery[] }) {
         </thead>
         <tbody>
           {queries.map((q) => (
-            <tr key={q.queryid} className="border-b border-[var(--border)] align-top">
+            <tr
+              key={q.queryid}
+              className="border-b border-[var(--border)] align-top cursor-pointer hover:bg-[var(--muted)]"
+              onClick={() => onSelect(q.queryid)}
+            >
               <td className="py-2 px-2 max-w-[36rem]">
                 <div className="flex items-center gap-2">
                   {q.latestWorstSeverity && (

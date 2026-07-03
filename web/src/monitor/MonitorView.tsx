@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api, type ApiError, type DbHealthSample, type TopQuery } from "../lib/api.ts";
 import { DbHealth } from "./DbHealth.tsx";
+import { FingerprintDetail } from "./FingerprintDetail.tsx";
 import { TopQueries } from "./TopQueries.tsx";
 
 const WINDOWS: { label: string; seconds: number }[] = [
@@ -21,6 +22,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const [health, setHealth] = useState<DbHealthSample[]>([]);
   const [err, setErr] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -41,6 +43,12 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
     const t = setInterval(refresh, REFRESH_MS);
     return () => clearInterval(t);
   }, [refresh]);
+
+  if (selected) {
+    return (
+      <FingerprintDetail queryid={selected} windowS={windowS} onBack={() => setSelected(null)} />
+    );
+  }
 
   return (
     <div className="h-screen flex flex-col overflow-hidden">
@@ -95,7 +103,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
         <section className="space-y-3">
           <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Top queries by total time</h2>
           <div className="rounded-lg border" style={{ background: "var(--card)" }}>
-            <TopQueries queries={queries} />
+            <TopQueries queries={queries} onSelect={setSelected} />
           </div>
         </section>
       </div>
