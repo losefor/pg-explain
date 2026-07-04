@@ -29,7 +29,7 @@ export function AlertsSettings({ onBack }: { onBack: () => void }) {
   }, [refresh]);
 
   const addWebhook = async () => {
-    const url = prompt("Webhook URL (Slack/Discord/PagerDuty/any receiver):");
+    const url = prompt("Webhook URL (Discord/PagerDuty/any receiver):");
     if (!url) return;
     const secret = prompt("Signing secret (optional — enables HMAC signature header):") || "";
     await api.monitor.saveChannel({
@@ -38,6 +38,33 @@ export function AlertsSettings({ onBack }: { onBack: () => void }) {
       name: new URL(url).host,
       config: secret ? { url, secret } : { url },
     });
+    refresh();
+  };
+
+  const addSlack = async () => {
+    const url = prompt("Slack incoming-webhook URL:");
+    if (!url) return;
+    await api.monitor.saveChannel({ id: uuid(), type: "slack", name: "Slack", config: { url } });
+    refresh();
+  };
+
+  // ponytail: sequential prompts, not a form — a settings screen touched once. Upgrade to a modal if config grows.
+  const addSmtp = async () => {
+    const host = prompt("SMTP host:");
+    if (!host) return;
+    const from = prompt("From address:");
+    if (!from) return;
+    const to = prompt("To address(es), comma-separated:");
+    if (!to) return;
+    const port = Number(prompt("Port (587 STARTTLS, 465 implicit TLS):", "587")) || 587;
+    const user = prompt("Username (blank for no auth):") || "";
+    const pass = user ? prompt("Password:") || "" : "";
+    const config: Record<string, unknown> = { host, port, from, to: to.split(",").map((s) => s.trim()), secure: port === 465 };
+    if (user) {
+      config.user = user;
+      config.pass = pass;
+    }
+    await api.monitor.saveChannel({ id: uuid(), type: "smtp", name: `SMTP ${host}`, config });
     refresh();
   };
 
@@ -73,6 +100,12 @@ export function AlertsSettings({ onBack }: { onBack: () => void }) {
             <h2 className="text-sm uppercase tracking-wide text-muted-foreground flex-1">Channels</h2>
             <Button size="sm" variant="secondary" onClick={addWebhook}>
               <Plus className="size-4" /> Webhook
+            </Button>
+            <Button size="sm" variant="secondary" onClick={addSlack}>
+              <Plus className="size-4" /> Slack
+            </Button>
+            <Button size="sm" variant="secondary" onClick={addSmtp}>
+              <Plus className="size-4" /> SMTP
             </Button>
           </div>
           {channels.length === 0 && <p className="text-sm text-muted-foreground">No channels yet.</p>}

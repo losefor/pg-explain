@@ -7,6 +7,8 @@
 import type { AlertChannel, MonitorStore } from "../../server/store/monitor.ts";
 import { step } from "./engine.ts";
 import { type AlertInputs, evaluateRules } from "./rules.ts";
+import { deliverSlack } from "./slack.ts";
+import { type SmtpConfig, sendMail } from "./smtp.ts";
 import { deliverWebhook, type WebhookPayload, type WebhookResult } from "./webhook.ts";
 
 export async function evaluateAlerts(
@@ -70,6 +72,14 @@ export function deliverToChannel(
       return deliverWebhook(String(ch.config.url ?? ""), payload, {
         secret: ch.config.secret ? String(ch.config.secret) : undefined,
       });
+    case "slack":
+      return deliverSlack(String(ch.config.url ?? ""), payload);
+    case "smtp": {
+      const firing = payload.status === "firing";
+      const subject = `[pg-explain${firing ? "" : " RESOLVED"}] ${payload.rule} — ${payload.project}`;
+      const body = `${payload.rule} ${payload.status}\nProject: ${payload.project}\nSubject: ${payload.subject}\n\n${payload.detail}\n\n${new Date(payload.ts).toISOString()}`;
+      return sendMail(ch.config as unknown as SmtpConfig, subject, body);
+    }
     default:
       return Promise.resolve({
         ok: false,
