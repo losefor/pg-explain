@@ -277,6 +277,28 @@ export interface RegressionEvent {
   detail: string;
 }
 
+export type AlertRuleType =
+  | "cache_hit_low"
+  | "deadlocks"
+  | "db_unreachable"
+  | "regression"
+  | "query_severity";
+
+export interface AlertRule {
+  id: string;
+  type: AlertRuleType;
+  params: Record<string, number | string>;
+  channelIds: string[];
+  enabled: boolean;
+}
+
+export interface AlertChannel {
+  id: string;
+  type: "webhook" | "slack" | "smtp" | "alertmanager";
+  name: string;
+  config: Record<string, unknown>;
+}
+
 export interface DbHealthSample {
   bucketTs: number;
   numbackends: number;
@@ -355,6 +377,21 @@ export const api = {
       call<{ samples: DbHealthSample[] }>(`/api/monitor/health?window=${windowS}`),
     events: (windowS: number) =>
       call<{ events: RegressionEvent[] }>(`/api/monitor/events?window=${windowS}`),
+    listRules: () => call<{ rules: AlertRule[] }>("/api/monitor/alerts/rules"),
+    saveRule: (rule: AlertRule) =>
+      call<AlertRule>("/api/monitor/alerts/rules", { ...jsonInit(rule), method: "PUT" }),
+    deleteRule: (id: string) =>
+      call(`/api/monitor/alerts/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    listChannels: () => call<{ channels: AlertChannel[] }>("/api/monitor/alerts/channels"),
+    saveChannel: (ch: AlertChannel) =>
+      call<AlertChannel>("/api/monitor/alerts/channels", { ...jsonInit(ch), method: "PUT" }),
+    deleteChannel: (id: string) =>
+      call(`/api/monitor/alerts/channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    testChannel: (id: string) =>
+      call<{ ok: boolean; httpStatus: number | null; error?: string }>(
+        `/api/monitor/alerts/channels/${encodeURIComponent(id)}/test`,
+        { method: "POST" },
+      ),
     fingerprint: (queryid: string, windowS: number) =>
       call<{ fingerprint: MonitorFingerprint; samples: QueryStatsSample[] }>(
         `/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`,

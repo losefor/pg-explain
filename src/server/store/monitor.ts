@@ -11,6 +11,8 @@
  */
 import { mkdirSync } from "node:fs";
 import Database from "better-sqlite3";
+import type { AlertState } from "../../monitor/alerts/engine.ts";
+import type { AlertRule } from "../../monitor/alerts/rules.ts";
 import { dataDir } from "./sqlite.ts";
 
 export interface StatsSample {
@@ -74,8 +76,43 @@ export interface MonitorStore {
   getFingerprint(projectId: string, queryid: string): FingerprintDetail | null;
   insertEvent(projectId: string, e: RegressionEventInput): void;
   listEvents(projectId: string, sinceTs: number, limit?: number): RegressionEventRow[];
+
+  // ── alerting ───────────────────────────────────────────────────────────────
+  listChannels(projectId: string): AlertChannel[];
+  getChannel(projectId: string, id: string): AlertChannel | null;
+  upsertChannel(projectId: string, c: AlertChannel): void;
+  deleteChannel(projectId: string, id: string): boolean;
+  listRules(projectId: string): AlertRule[];
+  upsertRule(projectId: string, r: AlertRule): void;
+  deleteRule(projectId: string, id: string): boolean;
+  getAlertStates(projectId: string): AlertState[];
+  saveAlertStates(projectId: string, states: AlertState[]): void;
+  insertDelivery(projectId: string, d: AlertDeliveryInput): void;
+  listDeliveries(projectId: string, sinceTs: number, limit?: number): AlertDeliveryRow[];
+
   pruneOlderThan(cutoffTs: number): void;
   close(): void;
+}
+
+export interface AlertChannel {
+  id: string;
+  type: string;
+  name: string;
+  config: Record<string, unknown>;
+}
+
+export interface AlertDeliveryInput {
+  ruleId: string;
+  subject: string | null;
+  channelId: string;
+  ts: number;
+  status: string;
+  httpStatus: number | null;
+  error: string | null;
+}
+
+export interface AlertDeliveryRow extends AlertDeliveryInput {
+  id: number;
 }
 
 export interface RegressionEventInput {
@@ -159,6 +196,27 @@ CREATE TABLE IF NOT EXISTS regression_events (
   kind TEXT NOT NULL, detail TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON regression_events(project_id, ts DESC);
+CREATE TABLE IF NOT EXISTS alert_channels (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, type TEXT NOT NULL, name TEXT NOT NULL,
+  config_json TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alert_rules (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, type TEXT NOT NULL,
+  params_json TEXT NOT NULL, channel_ids_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alert_states (
+  project_id TEXT NOT NULL, rule_id TEXT NOT NULL, subject TEXT NOT NULL,
+  status TEXT NOT NULL, consecutive_active INTEGER NOT NULL, consecutive_inactive INTEGER NOT NULL,
+  first_fired_ts INTEGER, last_notified_ts INTEGER,
+  PRIMARY KEY (project_id, rule_id, subject)
+);
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL, rule_id TEXT NOT NULL, subject TEXT, channel_id TEXT NOT NULL,
+  ts INTEGER NOT NULL, status TEXT NOT NULL, http_status INTEGER, error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_deliveries_ts ON alert_deliveries(project_id, ts DESC);
 `;
 
 /** Open (and migrate) the monitor tables in the shared studio SQLite database. */
@@ -371,9 +429,133 @@ export function openMonitorStore(file?: string): MonitorStore {
       };
     },
 
+    listChannels: (projectId) =>
+      (
+        db
+          .prepare("SELECT * FROM alert_channels WHERE project_id = ? ORDER BY created_at")
+          .all(projectId) as Row[]
+      ).map(toChannel),
+
+    getChannel: (projectId, id) => {
+      const r = db
+        .prepare("SELECT * FROM alert_channels WHERE project_id = ? AND id = ?")
+        .get(projectId, id) as Row | undefined;
+      return r ? toChannel(r) : null;
+    },
+
+    upsertChannel: (projectId, c) => {
+      db.prepare(
+        `INSERT INTO alert_channels (id, project_id, type, name, config_json, created_at)
+         VALUES (@id, @projectId, @type, @name, @config, @createdAt)
+         ON CONFLICT(id) DO UPDATE SET type=@type, name=@name, config_json=@config`,
+      ).run({
+        id: c.id,
+        projectId,
+        type: c.type,
+        name: c.name,
+        config: JSON.stringify(c.config),
+        createdAt: Date.now(),
+      });
+    },
+
+    deleteChannel: (projectId, id) =>
+      db.prepare("DELETE FROM alert_channels WHERE project_id = ? AND id = ?").run(projectId, id)
+        .changes > 0,
+
+    listRules: (projectId) =>
+      (
+        db
+          .prepare("SELECT * FROM alert_rules WHERE project_id = ? ORDER BY created_at")
+          .all(projectId) as Row[]
+      ).map(toRule),
+
+    upsertRule: (projectId, r) => {
+      db.prepare(
+        `INSERT INTO alert_rules (id, project_id, type, params_json, channel_ids_json, enabled, created_at)
+         VALUES (@id, @projectId, @type, @params, @channelIds, @enabled, @createdAt)
+         ON CONFLICT(id) DO UPDATE SET type=@type, params_json=@params, channel_ids_json=@channelIds, enabled=@enabled`,
+      ).run({
+        id: r.id,
+        projectId,
+        type: r.type,
+        params: JSON.stringify(r.params),
+        channelIds: JSON.stringify(r.channelIds),
+        enabled: r.enabled ? 1 : 0,
+        createdAt: Date.now(),
+      });
+    },
+
+    deleteRule: (projectId, id) =>
+      db.prepare("DELETE FROM alert_rules WHERE project_id = ? AND id = ?").run(projectId, id)
+        .changes > 0,
+
+    getAlertStates: (projectId) =>
+      (db.prepare("SELECT * FROM alert_states WHERE project_id = ?").all(projectId) as Row[]).map(
+        (r) => ({
+          ruleId: r.rule_id as string,
+          subject: r.subject as string,
+          status: r.status as "ok" | "firing",
+          consecutiveActive: Number(r.consecutive_active),
+          consecutiveInactive: Number(r.consecutive_inactive),
+          firstFiredTs: r.first_fired_ts == null ? null : Number(r.first_fired_ts),
+          lastNotifiedTs: r.last_notified_ts == null ? null : Number(r.last_notified_ts),
+        }),
+      ),
+
+    saveAlertStates: (projectId, states) => {
+      const stmt = db.prepare(
+        `INSERT INTO alert_states
+           (project_id, rule_id, subject, status, consecutive_active, consecutive_inactive, first_fired_ts, last_notified_ts)
+         VALUES (@projectId, @ruleId, @subject, @status, @active, @inactive, @firstFired, @lastNotified)
+         ON CONFLICT(project_id, rule_id, subject) DO UPDATE SET
+           status=@status, consecutive_active=@active, consecutive_inactive=@inactive,
+           first_fired_ts=@firstFired, last_notified_ts=@lastNotified`,
+      );
+      const tx = db.transaction((rows: AlertState[]) => {
+        for (const s of rows)
+          stmt.run({
+            projectId,
+            ruleId: s.ruleId,
+            subject: s.subject,
+            status: s.status,
+            active: s.consecutiveActive,
+            inactive: s.consecutiveInactive,
+            firstFired: s.firstFiredTs,
+            lastNotified: s.lastNotifiedTs,
+          });
+      });
+      tx(states);
+    },
+
+    insertDelivery: (projectId, d) => {
+      db.prepare(
+        `INSERT INTO alert_deliveries (project_id, rule_id, subject, channel_id, ts, status, http_status, error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(projectId, d.ruleId, d.subject, d.channelId, d.ts, d.status, d.httpStatus, d.error);
+    },
+
+    listDeliveries: (projectId, sinceTs, limit = 100) =>
+      (
+        db
+          .prepare(
+            "SELECT * FROM alert_deliveries WHERE project_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
+          )
+          .all(projectId, sinceTs, limit) as Row[]
+      ).map((r) => ({
+        id: r.id as number,
+        ruleId: r.rule_id as string,
+        subject: (r.subject as string) ?? null,
+        channelId: r.channel_id as string,
+        ts: Number(r.ts),
+        status: r.status as string,
+        httpStatus: r.http_status == null ? null : Number(r.http_status),
+        error: (r.error as string) ?? null,
+      })),
+
     pruneOlderThan: (cutoffTs) => {
       db.prepare("DELETE FROM query_stats_samples WHERE bucket_ts < ?").run(cutoffTs);
       db.prepare("DELETE FROM db_health_samples WHERE bucket_ts < ?").run(cutoffTs);
+      db.prepare("DELETE FROM alert_deliveries WHERE ts < ?").run(cutoffTs);
       db.prepare("DELETE FROM regression_events WHERE ts < ?").run(cutoffTs);
     },
 
@@ -385,6 +567,25 @@ function ensureDir(): string {
   const dir = dataDir();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
+}
+
+function toChannel(r: Row): AlertChannel {
+  return {
+    id: r.id as string,
+    type: r.type as string,
+    name: r.name as string,
+    config: JSON.parse((r.config_json as string) ?? "{}"),
+  };
+}
+
+function toRule(r: Row): AlertRule {
+  return {
+    id: r.id as string,
+    type: r.type as AlertRule["type"],
+    params: JSON.parse((r.params_json as string) ?? "{}"),
+    channelIds: JSON.parse((r.channel_ids_json as string) ?? "[]"),
+    enabled: !!r.enabled,
+  };
 }
 
 function toStatsSample(r: Row): StatsSample {

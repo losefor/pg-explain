@@ -9,6 +9,7 @@ import type { ConnectionOptions } from "../db/client.ts";
 import { opError } from "../diagnostics/catalog.ts";
 import type { MonitorStore } from "../server/store/monitor.ts";
 import { logError, logInfo, logVerbose } from "../util/log.ts";
+import { evaluateAlerts } from "./alerts/dispatch.ts";
 import { capturePlan } from "./capture.ts";
 import { diffDbHealth, diffStatements, type PgStatDbRow, type PgssRow } from "./deltas.ts";
 import {
@@ -24,6 +25,7 @@ export interface CollectorContext {
   conn: ConnectionOptions;
   store: MonitorStore;
   projectId: string;
+  projectName: string;
   versionNum: number;
   dbname: string | null;
   config: PgExplainConfig;
@@ -31,8 +33,10 @@ export interface CollectorContext {
 }
 
 export interface Collector {
-  /** Snapshot + diff + persist. Returns how many delta samples were stored. */
+  /** Snapshot + diff + persist + evaluate alerts. Returns how many delta samples were stored. */
   tick(now: number): Promise<{ samples: number }>;
+  /** Evaluate the db_unreachable alert path when a tick's snapshot failed. */
+  reportUnreachable(now: number): Promise<void>;
 }
 
 /** In-process collector holding the previous snapshot in a closure — unit/integration friendly. */
@@ -66,14 +70,45 @@ export function createCollector(ctx: CollectorContext): Collector {
         );
       }
 
+      let cacheHitRatio: number | null = null;
+      let deadlocks = 0;
       if (prevDb) {
         const dh = diffDbHealth(prevDb, dbRow);
-        if (dh) ctx.store.insertDbHealth(ctx.projectId, { ...dh, bucketTs: now });
+        if (dh) {
+          ctx.store.insertDbHealth(ctx.projectId, { ...dh, bucketTs: now });
+          cacheHitRatio = dh.cacheHitRatio;
+          deadlocks = dh.dDeadlocks;
+        }
       }
       prevDb = dbRow;
 
-      await capturePlans(ctx, deltas, now);
+      const regressions = await capturePlans(ctx, deltas, now);
+
+      // Alerting: recent top queries carry their worst finding severity for query_severity.
+      const severities = ctx.store
+        .topQueries(ctx.projectId, now - 3_600_000, 10)
+        .map((q) => ({ queryid: q.queryid, severity: q.latestWorstSeverity }));
+      await evaluateAlerts(
+        ctx.store,
+        ctx.projectId,
+        ctx.projectName,
+        { reachable: true, cacheHitRatio, deadlocks, regressions, severities },
+        false,
+        now,
+      );
+
       return { samples: deltas.length };
+    },
+
+    async reportUnreachable(now) {
+      await evaluateAlerts(
+        ctx.store,
+        ctx.projectId,
+        ctx.projectName,
+        { reachable: false, cacheHitRatio: null, deadlocks: 0, regressions: [], severities: [] },
+        true,
+        now,
+      );
     },
   };
 }
@@ -89,8 +124,9 @@ async function capturePlans(
   ctx: CollectorContext,
   deltas: { queryid: string; query: string; dTotalExecMs: number; meanExecMs: number | null }[],
   now: number,
-): Promise<void> {
-  if (deltas.length === 0) return;
+): Promise<{ queryid: string; detail: string }[]> {
+  const created: { queryid: string; detail: string }[] = [];
+  if (deltas.length === 0) return created;
   const states = ctx.store.captureStates(
     ctx.projectId,
     deltas.map((d) => d.queryid),
@@ -124,6 +160,7 @@ async function capturePlans(
             kind: e.kind,
             detail: e.detail,
           });
+          created.push({ queryid: c.queryid, detail: e.detail });
         }
       }
       ctx.store.updateFingerprintCapture(ctx.projectId, c.queryid, {
@@ -150,6 +187,7 @@ async function capturePlans(
       });
     }
   }
+  return created;
 }
 
 export interface RunCollectorOptions {
@@ -178,6 +216,7 @@ export async function runCollector(opts: RunCollectorOptions): Promise<void> {
     conn: opts.conn,
     store: opts.store,
     projectId,
+    projectName: opts.projectName,
     versionNum,
     dbname: opts.conn.database ?? null,
     config: opts.config ?? DEFAULT_CONFIG,
@@ -209,6 +248,7 @@ export async function runCollector(opts: RunCollectorOptions): Promise<void> {
     } catch (err) {
       // A transient poll failure (e.g. the DB briefly unreachable) must not kill the monitor.
       logError(`monitor: tick failed: ${err instanceof Error ? err.message : String(err)}`);
+      await collector.reportUnreachable(now()).catch(() => {}); // feeds the db_unreachable alert
     }
   }
 }

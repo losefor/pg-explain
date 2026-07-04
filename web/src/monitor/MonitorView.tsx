@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { ArrowLeft, Bell, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,6 +8,7 @@ import {
   type RegressionEvent,
   type TopQuery,
 } from "../lib/api.ts";
+import { AlertsSettings } from "./AlertsSettings.tsx";
 import { DbHealth } from "./DbHealth.tsx";
 import { FingerprintDetail } from "./FingerprintDetail.tsx";
 import { Regressions } from "./Regressions.tsx";
@@ -31,6 +32,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const [err, setErr] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [showAlerts, setShowAlerts] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -65,6 +67,8 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
     );
   }
 
+  if (showAlerts) return <AlertsSettings onBack={() => setShowAlerts(false)} />;
+
   return (
     <div className="h-screen flex flex-col overflow-hidden">
       <header className="border-b p-4 flex items-center gap-3">
@@ -87,6 +91,9 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
             </Button>
           ))}
         </div>
+        <Button variant="ghost" size="icon" title="Alerts" onClick={() => setShowAlerts(true)}>
+          <Bell className="size-4" />
+        </Button>
         <Button variant="ghost" size="icon" title="Refresh" onClick={refresh} disabled={loading}>
           <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
         </Button>

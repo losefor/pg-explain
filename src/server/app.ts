@@ -4,6 +4,7 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { type Context, Hono } from "hono";
 import type { PgExplainConfig } from "../config.ts";
 import { AppError, scrubCredentials } from "../diagnostics/diagnostic.ts";
+import { alertRoutes } from "./routes/alerts.ts";
 import { apiRoutes } from "./routes/index.ts";
 import { monitorRoutes } from "./routes/monitor.ts";
 import type { MonitorStore } from "./store/monitor.ts";
@@ -106,7 +107,10 @@ export function createApp(opts: AppOptions): Hono {
   }
 
   app.route("/", apiRoutes(opts.store, { current: opts.config }));
-  if (opts.monitorStore) app.route("/", monitorRoutes(opts.monitorStore));
+  if (opts.monitorStore) {
+    app.route("/", monitorRoutes(opts.monitorStore));
+    app.route("/", alertRoutes(opts.monitorStore));
+  }
 
   // Turn thrown errors into the Diagnostic envelope the UI understands.
   app.onError((err, c) => {

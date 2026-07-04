@@ -133,6 +133,52 @@ describe("openMonitorStore", () => {
     store.close();
   });
 
+  it("round-trips alert channels, rules, states, and deliveries", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+
+    store.upsertChannel(p, { id: "c1", type: "webhook", name: "ops", config: { url: "http://x" } });
+    store.upsertRule(p, {
+      id: "r1",
+      type: "deadlocks",
+      params: { fireAfter: 1 },
+      channelIds: ["c1"],
+      enabled: true,
+    });
+    expect(store.listChannels(p)).toHaveLength(1);
+    expect(store.getChannel(p, "c1")?.config.url).toBe("http://x");
+    expect(store.listRules(p)[0]?.channelIds).toEqual(["c1"]);
+
+    store.saveAlertStates(p, [
+      {
+        ruleId: "r1",
+        subject: "db",
+        status: "firing",
+        consecutiveActive: 1,
+        consecutiveInactive: 0,
+        firstFiredTs: 100,
+        lastNotifiedTs: 100,
+      },
+    ]);
+    expect(store.getAlertStates(p)[0]?.status).toBe("firing");
+
+    store.insertDelivery(p, {
+      ruleId: "r1",
+      subject: "db",
+      channelId: "c1",
+      ts: 200,
+      status: "ok",
+      httpStatus: 200,
+      error: null,
+    });
+    expect(store.listDeliveries(p, 0)[0]?.httpStatus).toBe(200);
+
+    expect(store.deleteRule(p, "r1")).toBe(true);
+    expect(store.deleteChannel(p, "c1")).toBe(true);
+    expect(store.listRules(p)).toHaveLength(0);
+    store.close();
+  });
+
   it("stores and reads back db-health samples", () => {
     const store = openMonitorStore(":memory:");
     const p = store.resolveProject("default");
