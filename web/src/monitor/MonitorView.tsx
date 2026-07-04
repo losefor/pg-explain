@@ -1,6 +1,7 @@
 import { ArrowLeft, Bell, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Tab } from "@/components/ui/tab";
 import {
   api,
   type ApiError,
@@ -9,6 +10,7 @@ import {
   type TopQuery,
 } from "../lib/api.ts";
 import { AlertsSettings } from "./AlertsSettings.tsx";
+import { Dashboard } from "./Dashboard.tsx";
 import { DbHealth } from "./DbHealth.tsx";
 import { FingerprintDetail } from "./FingerprintDetail.tsx";
 import { Regressions } from "./Regressions.tsx";
@@ -33,6 +35,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [showAlerts, setShowAlerts] = useState(false);
+  const [tab, setTab] = useState<"overview" | "queries">("overview");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -117,24 +120,35 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
           </div>
         )}
 
-        <section className="space-y-3">
-          <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Database health</h2>
-          <DbHealth samples={health} />
-        </section>
+        <div className="flex gap-2" role="tablist" aria-label="Monitor view">
+          <Tab active={tab === "overview"} onClick={() => setTab("overview")}>Overview</Tab>
+          <Tab active={tab === "queries"} onClick={() => setTab("queries")}>Queries</Tab>
+        </div>
 
-        {events.length > 0 && (
-          <section className="space-y-3">
-            <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Regressions</h2>
-            <Regressions events={events} onSelect={setSelected} />
-          </section>
+        {tab === "overview" ? (
+          <>
+            <Dashboard onSelectQuery={setSelected} />
+            <section className="space-y-3">
+              <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Database health</h2>
+              <DbHealth samples={health} />
+            </section>
+          </>
+        ) : (
+          <>
+            {events.length > 0 && (
+              <section className="space-y-3">
+                <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Regressions</h2>
+                <Regressions events={events} onSelect={setSelected} />
+              </section>
+            )}
+            <section className="space-y-3">
+              <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Top queries by total time</h2>
+              <div className="rounded-lg border" style={{ background: "var(--card)" }}>
+                <TopQueries queries={queries} onSelect={setSelected} regressedIds={regressedIds} />
+              </div>
+            </section>
+          </>
         )}
-
-        <section className="space-y-3">
-          <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Top queries by total time</h2>
-          <div className="rounded-lg border" style={{ background: "var(--card)" }}>
-            <TopQueries queries={queries} onSelect={setSelected} regressedIds={regressedIds} />
-          </div>
-        </section>
       </div>
     </div>
   );

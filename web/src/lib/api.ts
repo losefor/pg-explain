@@ -299,6 +299,17 @@ export interface AlertChannel {
   config: Record<string, unknown>;
 }
 
+export interface AlertDelivery {
+  id: number;
+  ruleId: string;
+  subject: string | null;
+  channelId: string;
+  ts: number;
+  status: string;
+  httpStatus: number | null;
+  error: string | null;
+}
+
 export interface DbHealthSample {
   bucketTs: number;
   numbackends: number;
@@ -392,6 +403,8 @@ export const api = {
         `/api/monitor/alerts/channels/${encodeURIComponent(id)}/test`,
         { method: "POST" },
       ),
+    deliveries: (windowS: number) =>
+      call<{ deliveries: AlertDelivery[] }>(`/api/monitor/alerts/deliveries?window=${windowS}`),
     fingerprint: (queryid: string, windowS: number) =>
       call<{ fingerprint: MonitorFingerprint; samples: QueryStatsSample[] }>(
         `/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`,
