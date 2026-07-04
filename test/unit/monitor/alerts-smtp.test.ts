@@ -106,6 +106,17 @@ describe("sendMail", () => {
     expect(res.ok).toBe(false);
   });
 
+  it("rejects a CRLF-injecting address before opening a socket", async () => {
+    // port 1 is unconnectable — proving validation short-circuits before any network I/O.
+    const res = await sendMail(
+      { host: "127.0.0.1", port: 1, from: "ok@a.b", to: "victim@x.y>\r\nRCPT TO:<evil@z.z" },
+      "s",
+      "b",
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("invalid email address");
+  });
+
   it("refuses to send credentials over a plaintext connection by default", async () => {
     const fake = fakeSmtp(false); // no STARTTLS on offer
     closer = () => fake.server.close();

@@ -72,6 +72,11 @@ function reader(sock: net.Socket) {
 const send = (sock: net.Socket, line: string): void => void sock.write(`${line}\r\n`);
 const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
 
+/** Minimal address guard: an @ and no whitespace/CRLF or angle brackets. The
+ *  security-critical check that blocks SMTP-command and email-header injection
+ *  (a CR/LF in an address would split the protocol line). Not a full RFC validator. */
+const isAddress = (a: string): boolean => a.includes("@") && !/[\s<>]/.test(a);
+
 /** True if the EHLO reply advertises a capability keyword (e.g. "STARTTLS", "AUTH"). */
 const advertises = (ehlo: string, kw: string): boolean =>
   ehlo.split("\n").some((l) => l.slice(4).toUpperCase().startsWith(kw));
@@ -89,6 +94,12 @@ export async function sendMail(
   const port = cfg.port ?? (cfg.secure ? 465 : 587);
   const rejectUnauthorized = cfg.rejectUnauthorized ?? true;
   const recipients = Array.isArray(cfg.to) ? cfg.to : [cfg.to];
+
+  // Trust boundary: a CR/LF in an address injects SMTP commands (MAIL/RCPT) and
+  // mail headers (From/To). Reject before opening any socket.
+  const bad = [cfg.from, ...recipients].find((a) => !isAddress(a));
+  if (bad !== undefined)
+    return { ok: false, httpStatus: null, error: `invalid email address: ${JSON.stringify(bad)}` };
 
   let sock: net.Socket = cfg.secure
     ? tls.connect({ host: cfg.host, port, servername: cfg.host, rejectUnauthorized })
