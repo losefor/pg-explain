@@ -310,6 +310,13 @@ export interface AlertDelivery {
   error: string | null;
 }
 
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  lastTickTs: number | null;
+  lastError: string | null;
+}
+
 export interface DbHealthSample {
   bucketTs: number;
   numbackends: number;
@@ -382,6 +389,7 @@ export const api = {
   liveLocks: (body: { connection?: Record<string, unknown>; connectionId?: string }) => call<LiveLocks>("/api/locks/live", jsonInit(body)),
   diff: (beforeId: string, afterId: string) => call<DiffResult>("/api/diff", jsonInit({ beforeId, afterId })),
   monitor: {
+    projects: () => call<{ projects: ProjectInfo[] }>("/api/monitor/projects"),
     top: (windowS: number, limit = 50) =>
       call<{ queries: TopQuery[] }>(`/api/monitor/top?window=${windowS}&limit=${limit}`),
     health: (windowS: number) =>

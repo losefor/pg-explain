@@ -61,6 +61,12 @@ export interface TopQuery {
 
 export interface MonitorStore {
   resolveProject(name: string): string;
+  /** Read-only lookup — returns null for an unknown name, never creating a row (GETs use this). */
+  getProject(name: string): string | null;
+  /** Every project with its agent-liveness heartbeat, for the project switcher. */
+  listProjects(): ProjectInfo[];
+  /** Heartbeat: stamp a tick attempt. Success clears last_error; failure sets it. */
+  recordTick(projectId: string, ts: number, error?: string): void;
   upsertFingerprint(projectId: string, f: FingerprintUpsert): void;
   insertStatsSamples(projectId: string, samples: StatsSample[]): void;
   insertDbHealth(projectId: string, sample: DbHealthSample): void;
@@ -99,6 +105,15 @@ export interface AlertChannel {
   type: string;
   name: string;
   config: Record<string, unknown>;
+}
+
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  /** Last tick attempt (heartbeat); staleness = now - lastTickTs > 3×interval. */
+  lastTickTs: number | null;
+  /** Error from the most recent tick, or null if it succeeded. */
+  lastError: string | null;
 }
 
 export interface AlertDeliveryInput {
@@ -233,6 +248,13 @@ export function openMonitorStore(file?: string): MonitorStore {
   if (!fpCols.some((c) => c.name === "capture_mean_ms"))
     db.exec("ALTER TABLE query_fingerprints ADD COLUMN capture_mean_ms REAL");
 
+  // Agent-liveness heartbeat columns (Stage 3), same additive ALTER pattern.
+  const projCols = db.prepare("PRAGMA table_info(projects)").all() as { name: string }[];
+  if (!projCols.some((c) => c.name === "last_tick_ts"))
+    db.exec("ALTER TABLE projects ADD COLUMN last_tick_ts INTEGER");
+  if (!projCols.some((c) => c.name === "last_error"))
+    db.exec("ALTER TABLE projects ADD COLUMN last_error TEXT");
+
   // Seed a default project so single-project use needs no setup.
   const seedDefault = (): void => {
     const exists = db.prepare("SELECT 1 FROM projects WHERE name = 'default'").get();
@@ -271,6 +293,30 @@ export function openMonitorStore(file?: string): MonitorStore {
         Date.now(),
       );
       return id;
+    },
+
+    getProject: (name) =>
+      (db.prepare("SELECT id FROM projects WHERE name = ?").get(name) as { id: string } | undefined)
+        ?.id ?? null,
+
+    listProjects: () =>
+      (
+        db
+          .prepare("SELECT id, name, last_tick_ts, last_error FROM projects ORDER BY name")
+          .all() as Row[]
+      ).map((r) => ({
+        id: r.id as string,
+        name: r.name as string,
+        lastTickTs: r.last_tick_ts == null ? null : Number(r.last_tick_ts),
+        lastError: (r.last_error as string) ?? null,
+      })),
+
+    recordTick: (projectId, ts, error) => {
+      db.prepare("UPDATE projects SET last_tick_ts = ?, last_error = ? WHERE id = ?").run(
+        ts,
+        error ? error.slice(0, 500) : null,
+        projectId,
+      );
     },
 
     upsertFingerprint: (projectId, f) => {

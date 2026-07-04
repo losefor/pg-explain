@@ -244,10 +244,13 @@ export async function runCollector(opts: RunCollectorOptions): Promise<void> {
     try {
       const r = await collector.tick(now());
       prune();
+      opts.store.recordTick(projectId, now()); // heartbeat: alive, healthy
       logVerbose(`monitor: +${r.samples} sample(s)`);
     } catch (err) {
       // A transient poll failure (e.g. the DB briefly unreachable) must not kill the monitor.
-      logError(`monitor: tick failed: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      logError(`monitor: tick failed: ${msg}`);
+      opts.store.recordTick(projectId, now(), msg); // heartbeat: alive, erroring
       await collector.reportUnreachable(now()).catch(() => {}); // feeds the db_unreachable alert
     }
   }

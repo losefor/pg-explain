@@ -37,6 +37,28 @@ describe("openMonitorStore", () => {
     store.close();
   });
 
+  it("getProject is read-only: unknown names return null without creating a row", () => {
+    const store = openMonitorStore(":memory:");
+    expect(store.getProject("ghost")).toBeNull();
+    expect(store.listProjects().map((p) => p.name)).toEqual(["default"]); // ghost not created
+    expect(store.getProject("default")).toBeTruthy();
+    store.close();
+  });
+
+  it("records a heartbeat: success clears the error, failure sets it", () => {
+    const store = openMonitorStore(":memory:");
+    const id = store.resolveProject("prod");
+    store.recordTick(id, 5000, "boom");
+    let prod = store.listProjects().find((p) => p.name === "prod");
+    expect(prod?.lastTickTs).toBe(5000);
+    expect(prod?.lastError).toBe("boom");
+    store.recordTick(id, 6000); // healthy tick clears the error
+    prod = store.listProjects().find((p) => p.name === "prod");
+    expect(prod?.lastTickTs).toBe(6000);
+    expect(prod?.lastError).toBeNull();
+    store.close();
+  });
+
   it("ranks top queries by summed total exec time within the window", () => {
     const store = openMonitorStore(":memory:");
     const p = store.resolveProject("default");

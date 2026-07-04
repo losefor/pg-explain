@@ -20,27 +20,34 @@ function since(c: { req: { query: (k: string) => string | undefined } }, now: nu
 export function monitorRoutes(store: MonitorStore): Hono {
   const api = new Hono();
 
-  const projectId = (name?: string): string => store.resolveProject(name || "default");
+  // Read-only project resolution: a GET must never create a project. A typo'd
+  // ?project= used to seed a row (unbounded growth from reads) — now it returns empty.
+  const readId = (name?: string): string | null => store.getProject(name || "default");
+
+  api.get("/api/monitor/projects", (c) => c.json({ projects: store.listProjects() }));
 
   api.get("/api/monitor/top", (c) => {
+    const pid = readId(c.req.query("project"));
+    if (!pid) return c.json({ queries: [] });
     const limit = Math.min(Number(c.req.query("limit")) || 50, 200);
-    const rows = store.topQueries(projectId(c.req.query("project")), since(c, Date.now()), limit);
-    return c.json({ queries: rows });
+    return c.json({ queries: store.topQueries(pid, since(c, Date.now()), limit) });
   });
 
-  api.get("/api/monitor/health", (c) =>
-    c.json({ samples: store.dbHealth(projectId(c.req.query("project")), since(c, Date.now())) }),
-  );
+  api.get("/api/monitor/health", (c) => {
+    const pid = readId(c.req.query("project"));
+    return c.json({ samples: pid ? store.dbHealth(pid, since(c, Date.now())) : [] });
+  });
 
   api.get("/api/monitor/events", (c) => {
+    const pid = readId(c.req.query("project"));
+    if (!pid) return c.json({ events: [] });
     const limit = Math.min(Number(c.req.query("limit")) || 100, 500);
-    return c.json({
-      events: store.listEvents(projectId(c.req.query("project")), since(c, Date.now()), limit),
-    });
+    return c.json({ events: store.listEvents(pid, since(c, Date.now()), limit) });
   });
 
   api.get("/api/monitor/fingerprints/:queryid", (c) => {
-    const pid = projectId(c.req.query("project"));
+    const pid = readId(c.req.query("project"));
+    if (!pid) return c.json({ error: { code: "PGX_NOT_FOUND", title: "No such project" } }, 404);
     const queryid = c.req.param("queryid");
     const fingerprint = store.getFingerprint(pid, queryid);
     if (!fingerprint) {

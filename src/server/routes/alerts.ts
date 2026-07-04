@@ -35,11 +35,13 @@ const RuleSchema = z.object({
 
 export function alertRoutes(store: MonitorStore): Hono {
   const api = new Hono();
-  const pid = (name?: string): string => store.resolveProject(name || "default");
+  const pid = (name?: string): string => store.resolveProject(name || "default"); // writes may create
+  const readPid = (name?: string): string | null => store.getProject(name || "default"); // reads never do
 
-  api.get("/api/monitor/alerts/rules", (c) =>
-    c.json({ rules: store.listRules(pid(c.req.query("project"))) }),
-  );
+  api.get("/api/monitor/alerts/rules", (c) => {
+    const p = readPid(c.req.query("project"));
+    return c.json({ rules: p ? store.listRules(p) : [] });
+  });
   api.put("/api/monitor/alerts/rules", async (c) => {
     const rule = validate(RuleSchema, await c.req.json().catch(() => ({}))) as AlertRule;
     store.upsertRule(pid(c.req.query("project")), rule);
@@ -51,9 +53,10 @@ export function alertRoutes(store: MonitorStore): Hono {
       : c.json({ error: { code: "PGX_NOT_FOUND" } }, 404),
   );
 
-  api.get("/api/monitor/alerts/channels", (c) =>
-    c.json({ channels: store.listChannels(pid(c.req.query("project"))) }),
-  );
+  api.get("/api/monitor/alerts/channels", (c) => {
+    const p = readPid(c.req.query("project"));
+    return c.json({ channels: p ? store.listChannels(p) : [] });
+  });
   api.put("/api/monitor/alerts/channels", async (c) => {
     const ch = validate(ChannelSchema, await c.req.json().catch(() => ({}))) as AlertChannel;
     store.upsertChannel(pid(c.req.query("project")), ch);
@@ -67,8 +70,8 @@ export function alertRoutes(store: MonitorStore): Hono {
 
   // Send a sample notification through a channel so operators can confirm wiring.
   api.post("/api/monitor/alerts/channels/:id/test", async (c) => {
-    const project = pid(c.req.query("project"));
-    const ch = store.getChannel(project, c.req.param("id"));
+    const project = readPid(c.req.query("project"));
+    const ch = project ? store.getChannel(project, c.req.param("id")) : null;
     if (!ch) return c.json({ error: { code: "PGX_NOT_FOUND", title: "No such channel" } }, 404);
     const res = await deliverToChannel(ch, {
       project: "test",
@@ -82,10 +85,10 @@ export function alertRoutes(store: MonitorStore): Hono {
   });
 
   api.get("/api/monitor/alerts/deliveries", (c) => {
+    const p = readPid(c.req.query("project"));
+    if (!p) return c.json({ deliveries: [] });
     const windowS = Math.min(Number(c.req.query("window")) || 86400, 30 * 24 * 3600);
-    return c.json({
-      deliveries: store.listDeliveries(pid(c.req.query("project")), Date.now() - windowS * 1000),
-    });
+    return c.json({ deliveries: store.listDeliveries(p, Date.now() - windowS * 1000) });
   });
 
   return api;
