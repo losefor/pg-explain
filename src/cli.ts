@@ -7,6 +7,7 @@ import type { EmitOptions } from "./commands/emit.ts";
 import { runLocks } from "./commands/locks.ts";
 import { runMonitor } from "./commands/monitor.ts";
 import { runRun } from "./commands/run.ts";
+import { runServe } from "./commands/serve.ts";
 import { runStudio } from "./commands/studio.ts";
 import { loadConfig } from "./config.ts";
 import type { Diagnostic, Severity } from "./core/model.ts";
@@ -462,6 +463,43 @@ const monitorCmd = defineCommand({
   },
 });
 
+// ── serve subcommand ──────────────────────────────────────────────────────────
+
+const serveCmd = defineCommand({
+  meta: {
+    name: "serve",
+    description: "Run the studio and monitor a fleet of databases from one config file.",
+  },
+  args: {
+    config: {
+      type: "string",
+      alias: "c",
+      required: true,
+      description: "Path to a fleet config JSON file (projects + DSNs)",
+    },
+    host: { type: "string", description: "Host to bind (default: config host or 127.0.0.1)" },
+    port: { type: "string", description: "Port to listen on (default: config port or 5177)" },
+    "unsafe-host": {
+      type: "boolean",
+      description: "Allow binding a non-loopback host (SSRF/credential risk)",
+    },
+    debug: { type: "boolean", description: "Print stack traces on internal errors" },
+  },
+  async run({ args }) {
+    try {
+      applyGlobalFlags(args);
+      process.exitCode = await runServe({
+        config: args.config,
+        host: args.host,
+        port: args.port,
+        unsafeHost: !!args["unsafe-host"],
+      });
+    } catch (err) {
+      process.exitCode = handleFatal(err);
+    }
+  },
+});
+
 // ── main (analyze) command ────────────────────────────────────────────────────
 
 const main = defineCommand({
@@ -521,7 +559,9 @@ if (argv[0] === "completion") {
             ? runMain(studioCmd, { rawArgs: argv.slice(1) })
             : argv[0] === "monitor"
               ? runMain(monitorCmd, { rawArgs: argv.slice(1) })
-              : runMain(main, { rawArgs: argv });
+              : argv[0] === "serve"
+                ? runMain(serveCmd, { rawArgs: argv.slice(1) })
+                : runMain(main, { rawArgs: argv });
 
   started.catch((err) => {
     process.exitCode = handleFatal(err);

@@ -1,0 +1,22 @@
+{
+  "host": "127.0.0.1",
+  "port": 5177,
+  "interval": "60s",
+  "retention": "14d",
+  "projects": [
+    {
+      "name": "prod",
+      "dsn": "postgres://pgx_monitor:${PGX_PROD_PASSWORD}@db.prod.internal:5432/app?sslmode=verify-full"
+    },
+    {
+      "name": "prod-replica",
+      "dsn": "postgres://pgx_monitor:${PGX_PROD_PASSWORD}@db-replica.prod.internal:5432/app",
+      "interval": "30s"
+    },
+    {
+      "name": "staging",
+      "dsn": "postgres://pgx_monitor:${STAGING_PASSWORD:-changeme}@db.staging.internal:5432/app",
+      "retention": "3d"
+    }
+  ]
+}

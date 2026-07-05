@@ -4,10 +4,11 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { readStudioConfig } from "./settings.ts";
 import { loadKeychain } from "./store/credentials.ts";
-import { openMonitorStore } from "./store/monitor.ts";
+import { type MonitorStore, openMonitorStore } from "./store/monitor.ts";
 import { openStore } from "./store/sqlite.ts";
 
 export { startMonitor } from "./monitor-run.ts";
+export { startServe } from "./serve.ts";
 
 export interface StudioServer {
   url: string;
@@ -22,6 +23,8 @@ export interface StartOptions {
   port: number;
   /** Override the SPA root (defaults to dist/web next to this bundle). */
   webRoot?: string;
+  /** Share a monitor store (serve injects one so collectors + studio use one handle). */
+  monitorStore?: MonitorStore;
 }
 
 /**
@@ -41,7 +44,7 @@ export async function startStudio(opts: StartOptions): Promise<StudioServer> {
   const app = createApp({
     webRoot,
     store,
-    monitorStore: openMonitorStore(),
+    monitorStore: opts.monitorStore ?? openMonitorStore(),
     config: await readStudioConfig(),
     authToken,
     allowedHost: loopback ? undefined : opts.host,
