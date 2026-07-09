@@ -18,7 +18,13 @@ const SEV_ERR = "var(--sev-error)";
 
 /** Incident-navigation dashboard: linked time-range charts with alert/regression
  *  annotations, click-drag zoom, and a synced crosshair. Land on a spike, see what fired. */
-export function Dashboard({ onSelectQuery }: { onSelectQuery: (queryid: string) => void }) {
+export function Dashboard({
+  onSelectQuery,
+  project,
+}: {
+  onSelectQuery: (queryid: string) => void;
+  project?: string;
+}) {
   const [windowS, setWindowS] = useState(21600);
   const [health, setHealth] = useState<DbHealthSample[]>([]);
   const [events, setEvents] = useState<RegressionEvent[]>([]);
@@ -28,9 +34,9 @@ export function Dashboard({ onSelectQuery }: { onSelectQuery: (queryid: string) 
 
   const refresh = useCallback(async () => {
     const [h, e, d] = await Promise.all([
-      api.monitor.health(windowS),
-      api.monitor.events(windowS),
-      api.monitor.deliveries(windowS).catch(() => ({ deliveries: [] })),
+      api.monitor.health(windowS, project),
+      api.monitor.events(windowS, project),
+      api.monitor.deliveries(windowS, project).catch(() => ({ deliveries: [] })),
     ]);
     setHealth(h.samples);
     setEvents(e.events);
@@ -38,7 +44,7 @@ export function Dashboard({ onSelectQuery }: { onSelectQuery: (queryid: string) 
     // Reset the visible window whenever the range selector changes.
     const now = Date.now();
     setDomain([now - windowS * 1000, now]);
-  }, [windowS]);
+  }, [windowS, project]);
 
   useEffect(() => {
     refresh();

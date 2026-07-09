@@ -10,10 +10,12 @@ import { Sparkline } from "./Sparkline.tsx";
 export function FingerprintDetail({
   queryid,
   windowS,
+  project,
   onBack,
 }: {
   queryid: string;
   windowS: number;
+  project?: string;
   onBack: () => void;
 }) {
   const [fp, setFp] = useState<MonitorFingerprint | null>(null);
@@ -23,7 +25,7 @@ export function FingerprintDetail({
   useEffect(() => {
     let cancelled = false;
     api.monitor
-      .fingerprint(queryid, windowS)
+      .fingerprint(queryid, windowS, project)
       .then((r) => {
         if (cancelled) return;
         setFp(r.fingerprint);
@@ -34,7 +36,7 @@ export function FingerprintDetail({
     return () => {
       cancelled = true;
     };
-  }, [queryid, windowS]);
+  }, [queryid, windowS, project]);
 
   const meanSeries = samples.map((s) => s.meanExecMs ?? 0);
   const callSeries = samples.map((s) => s.dCalls);

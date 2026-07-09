@@ -6,6 +6,7 @@ import {
   api,
   type ApiError,
   type DbHealthSample,
+  type ProjectInfo,
   type RegressionEvent,
   type TopQuery,
 } from "../lib/api.ts";
@@ -24,6 +25,18 @@ const WINDOWS: { label: string; seconds: number }[] = [
 ];
 
 const REFRESH_MS = 15000;
+const STALE_MS = 180_000; // ponytail: fixed 3-min staleness; per-interval needs interval in ProjectInfo
+
+/** Agent-liveness indicator for a project's heartbeat. */
+function agentStatus(p?: ProjectInfo): { color: string; label: string } | null {
+  if (!p) return null;
+  if (p.lastError) return { color: "var(--sev-error)", label: `error: ${p.lastError}` };
+  if (p.lastTickTs == null) return { color: "var(--muted-foreground)", label: "no data yet" };
+  const age = Date.now() - p.lastTickTs;
+  return age > STALE_MS
+    ? { color: "var(--sev-warn)", label: `stale — last tick ${Math.round(age / 1000)}s ago` }
+    : { color: "var(--sev-info)", label: "healthy" };
+}
 
 /** Full-screen monitoring view: DB health gauges + top queries by load. */
 export function MonitorView({ onBack }: { onBack: () => void }) {
@@ -31,6 +44,8 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const [queries, setQueries] = useState<TopQuery[]>([]);
   const [health, setHealth] = useState<DbHealthSample[]>([]);
   const [events, setEvents] = useState<RegressionEvent[]>([]);
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [project, setProject] = useState("default");
   const [err, setErr] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -40,21 +55,23 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [top, h, ev] = await Promise.all([
-        api.monitor.top(windowS),
-        api.monitor.health(windowS),
-        api.monitor.events(windowS),
+      const [top, h, ev, proj] = await Promise.all([
+        api.monitor.top(windowS, 50, project),
+        api.monitor.health(windowS, project),
+        api.monitor.events(windowS, project),
+        api.monitor.projects(),
       ]);
       setQueries(top.queries);
       setHealth(h.samples);
       setEvents(ev.events);
+      setProjects(proj.projects);
       setErr(null);
     } catch (e) {
       setErr(e as ApiError);
     } finally {
       setLoading(false);
     }
-  }, [windowS]);
+  }, [windowS, project]);
 
   const regressedIds = new Set(events.map((e) => e.queryid));
 
@@ -66,11 +83,18 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
 
   if (selected) {
     return (
-      <FingerprintDetail queryid={selected} windowS={windowS} onBack={() => setSelected(null)} />
+      <FingerprintDetail
+        queryid={selected}
+        windowS={windowS}
+        project={project}
+        onBack={() => setSelected(null)}
+      />
     );
   }
 
-  if (showAlerts) return <AlertsSettings onBack={() => setShowAlerts(false)} />;
+  if (showAlerts) return <AlertsSettings project={project} onBack={() => setShowAlerts(false)} />;
+
+  const status = agentStatus(projects.find((p) => p.name === project));
 
   return (
     <div className="h-screen flex flex-col overflow-hidden">
@@ -82,6 +106,28 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
           <div className="font-semibold">Monitor</div>
           <div className="text-xs text-muted-foreground">Live query stats from pg_stat_statements</div>
         </div>
+        {projects.length > 1 && (
+          <div className="flex items-center gap-1.5" title={status?.label}>
+            {status && (
+              <span
+                className="inline-block size-2 rounded-full shrink-0"
+                style={{ background: status.color }}
+              />
+            )}
+            <select
+              className="text-sm rounded border bg-transparent px-1.5 py-1"
+              aria-label="Project"
+              value={project}
+              onChange={(e) => setProject(e.target.value)}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="flex gap-1" role="group" aria-label="Time window">
           {WINDOWS.map((w) => (
             <Button
@@ -127,7 +173,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
 
         {tab === "overview" ? (
           <>
-            <Dashboard onSelectQuery={setSelected} />
+            <Dashboard onSelectQuery={setSelected} project={project} />
             <section className="space-y-3">
               <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Database health</h2>
               <DbHealth samples={health} />

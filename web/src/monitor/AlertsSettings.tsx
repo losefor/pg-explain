@@ -14,16 +14,19 @@ const RULE_TYPES: { type: AlertRuleType; label: string }[] = [
 
 const uuid = (): string => crypto.randomUUID();
 
-/** Manage alert channels (webhook) and rules. Full-screen, reached from the Monitor header. */
-export function AlertsSettings({ onBack }: { onBack: () => void }) {
+/** Manage alert channels (webhook/Slack/SMTP) and rules for a project. Full-screen. */
+export function AlertsSettings({ onBack, project }: { onBack: () => void; project?: string }) {
   const [channels, setChannels] = useState<AlertChannel[]>([]);
   const [rules, setRules] = useState<AlertRule[]>([]);
 
   const refresh = useCallback(async () => {
-    const [c, r] = await Promise.all([api.monitor.listChannels(), api.monitor.listRules()]);
+    const [c, r] = await Promise.all([
+      api.monitor.listChannels(project),
+      api.monitor.listRules(project),
+    ]);
     setChannels(c.channels);
     setRules(r.rules);
-  }, []);
+  }, [project]);
   useEffect(() => {
     refresh();
   }, [refresh]);
@@ -32,19 +35,25 @@ export function AlertsSettings({ onBack }: { onBack: () => void }) {
     const url = prompt("Webhook URL (Discord/PagerDuty/any receiver):");
     if (!url) return;
     const secret = prompt("Signing secret (optional — enables HMAC signature header):") || "";
-    await api.monitor.saveChannel({
-      id: uuid(),
-      type: "webhook",
-      name: new URL(url).host,
-      config: secret ? { url, secret } : { url },
-    });
+    await api.monitor.saveChannel(
+      {
+        id: uuid(),
+        type: "webhook",
+        name: new URL(url).host,
+        config: secret ? { url, secret } : { url },
+      },
+      project,
+    );
     refresh();
   };
 
   const addSlack = async () => {
     const url = prompt("Slack incoming-webhook URL:");
     if (!url) return;
-    await api.monitor.saveChannel({ id: uuid(), type: "slack", name: "Slack", config: { url } });
+    await api.monitor.saveChannel(
+      { id: uuid(), type: "slack", name: "Slack", config: { url } },
+      project,
+    );
     refresh();
   };
 
@@ -64,24 +73,30 @@ export function AlertsSettings({ onBack }: { onBack: () => void }) {
       config.user = user;
       config.pass = pass;
     }
-    await api.monitor.saveChannel({ id: uuid(), type: "smtp", name: `SMTP ${host}`, config });
+    await api.monitor.saveChannel(
+      { id: uuid(), type: "smtp", name: `SMTP ${host}`, config },
+      project,
+    );
     refresh();
   };
 
   const test = async (id: string) => {
-    const res = await api.monitor.testChannel(id).catch((e) => ({ ok: false, error: e?.title }));
+    const res = await api.monitor.testChannel(id, project).catch((e) => ({ ok: false, error: e?.title }));
     toast(res.ok ? "Test sent" : `Test failed: ${(res as { error?: string }).error ?? ""}`, res.ok ? undefined : "error");
   };
 
   const addRule = async (type: AlertRuleType) => {
     const params: Record<string, number | string> =
       type === "cache_hit_low" ? { threshold: 0.9, fireAfter: 3 } : type === "query_severity" ? { minSeverity: "warn" } : {};
-    await api.monitor.saveRule({ id: uuid(), type, params, channelIds: channels.map((c) => c.id), enabled: true });
+    await api.monitor.saveRule(
+      { id: uuid(), type, params, channelIds: channels.map((c) => c.id), enabled: true },
+      project,
+    );
     refresh();
   };
 
   const toggle = async (r: AlertRule) => {
-    await api.monitor.saveRule({ ...r, enabled: !r.enabled });
+    await api.monitor.saveRule({ ...r, enabled: !r.enabled }, project);
     refresh();
   };
 
@@ -121,7 +136,7 @@ export function AlertsSettings({ onBack }: { onBack: () => void }) {
                 variant="ghost"
                 title="Delete"
                 onClick={async () => {
-                  await api.monitor.deleteChannel(ch.id);
+                  await api.monitor.deleteChannel(ch.id, project);
                   refresh();
                 }}
               >
@@ -156,7 +171,7 @@ export function AlertsSettings({ onBack }: { onBack: () => void }) {
                 variant="ghost"
                 title="Delete"
                 onClick={async () => {
-                  await api.monitor.deleteRule(r.id);
+                  await api.monitor.deleteRule(r.id, project);
                   refresh();
                 }}
               >

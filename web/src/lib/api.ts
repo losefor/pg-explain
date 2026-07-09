@@ -369,6 +369,10 @@ const jsonInit = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+/** Append `?project=` / `&project=` to a monitor URL when a project is selected. */
+const withProject = (url: string, project?: string): string =>
+  project ? `${url}${url.includes("?") ? "&" : "?"}project=${encodeURIComponent(project)}` : url;
+
 export const api = {
   meta: () => call<{ version: string; node: string }>("/api/meta"),
   settings: () => call<Settings>("/api/settings"),
@@ -390,32 +394,48 @@ export const api = {
   diff: (beforeId: string, afterId: string) => call<DiffResult>("/api/diff", jsonInit({ beforeId, afterId })),
   monitor: {
     projects: () => call<{ projects: ProjectInfo[] }>("/api/monitor/projects"),
-    top: (windowS: number, limit = 50) =>
-      call<{ queries: TopQuery[] }>(`/api/monitor/top?window=${windowS}&limit=${limit}`),
-    health: (windowS: number) =>
-      call<{ samples: DbHealthSample[] }>(`/api/monitor/health?window=${windowS}`),
-    events: (windowS: number) =>
-      call<{ events: RegressionEvent[] }>(`/api/monitor/events?window=${windowS}`),
-    listRules: () => call<{ rules: AlertRule[] }>("/api/monitor/alerts/rules"),
-    saveRule: (rule: AlertRule) =>
-      call<AlertRule>("/api/monitor/alerts/rules", { ...jsonInit(rule), method: "PUT" }),
-    deleteRule: (id: string) =>
-      call(`/api/monitor/alerts/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    listChannels: () => call<{ channels: AlertChannel[] }>("/api/monitor/alerts/channels"),
-    saveChannel: (ch: AlertChannel) =>
-      call<AlertChannel>("/api/monitor/alerts/channels", { ...jsonInit(ch), method: "PUT" }),
-    deleteChannel: (id: string) =>
-      call(`/api/monitor/alerts/channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    testChannel: (id: string) =>
+    top: (windowS: number, limit = 50, project?: string) =>
+      call<{ queries: TopQuery[] }>(
+        withProject(`/api/monitor/top?window=${windowS}&limit=${limit}`, project),
+      ),
+    health: (windowS: number, project?: string) =>
+      call<{ samples: DbHealthSample[] }>(withProject(`/api/monitor/health?window=${windowS}`, project)),
+    events: (windowS: number, project?: string) =>
+      call<{ events: RegressionEvent[] }>(withProject(`/api/monitor/events?window=${windowS}`, project)),
+    listRules: (project?: string) =>
+      call<{ rules: AlertRule[] }>(withProject("/api/monitor/alerts/rules", project)),
+    saveRule: (rule: AlertRule, project?: string) =>
+      call<AlertRule>(withProject("/api/monitor/alerts/rules", project), {
+        ...jsonInit(rule),
+        method: "PUT",
+      }),
+    deleteRule: (id: string, project?: string) =>
+      call(withProject(`/api/monitor/alerts/rules/${encodeURIComponent(id)}`, project), {
+        method: "DELETE",
+      }),
+    listChannels: (project?: string) =>
+      call<{ channels: AlertChannel[] }>(withProject("/api/monitor/alerts/channels", project)),
+    saveChannel: (ch: AlertChannel, project?: string) =>
+      call<AlertChannel>(withProject("/api/monitor/alerts/channels", project), {
+        ...jsonInit(ch),
+        method: "PUT",
+      }),
+    deleteChannel: (id: string, project?: string) =>
+      call(withProject(`/api/monitor/alerts/channels/${encodeURIComponent(id)}`, project), {
+        method: "DELETE",
+      }),
+    testChannel: (id: string, project?: string) =>
       call<{ ok: boolean; httpStatus: number | null; error?: string }>(
-        `/api/monitor/alerts/channels/${encodeURIComponent(id)}/test`,
+        withProject(`/api/monitor/alerts/channels/${encodeURIComponent(id)}/test`, project),
         { method: "POST" },
       ),
-    deliveries: (windowS: number) =>
-      call<{ deliveries: AlertDelivery[] }>(`/api/monitor/alerts/deliveries?window=${windowS}`),
-    fingerprint: (queryid: string, windowS: number) =>
+    deliveries: (windowS: number, project?: string) =>
+      call<{ deliveries: AlertDelivery[] }>(
+        withProject(`/api/monitor/alerts/deliveries?window=${windowS}`, project),
+      ),
+    fingerprint: (queryid: string, windowS: number, project?: string) =>
       call<{ fingerprint: MonitorFingerprint; samples: QueryStatsSample[] }>(
-        `/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`,
+        withProject(`/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`, project),
       ),
   },
   export: async (runId: string, format: "markdown" | "html" | "text"): Promise<string> => {
