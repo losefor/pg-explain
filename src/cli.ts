@@ -434,6 +434,10 @@ const monitorCmd = defineCommand({
       type: "boolean",
       description: "Run one baseline→interval→delta cycle and exit (for cron)",
     },
+    check: {
+      type: "boolean",
+      description: "Run the onboarding checklist against the connection and exit",
+    },
     debug: { type: "boolean", description: "Print stack traces on internal errors" },
   },
   async run({ args }) {
@@ -456,6 +460,7 @@ const monitorCmd = defineCommand({
         project: args.project,
         once: !!args.once,
         retentionMs: parseDurationMs(args.retention),
+        check: !!args.check,
       });
     } catch (err) {
       process.exitCode = handleFatal(err);
@@ -483,6 +488,10 @@ const serveCmd = defineCommand({
       type: "boolean",
       description: "Allow binding a non-loopback host (SSRF/credential risk)",
     },
+    check: {
+      type: "boolean",
+      description: "Run the onboarding checklist against every project's connection and exit",
+    },
     debug: { type: "boolean", description: "Print stack traces on internal errors" },
   },
   async run({ args }) {
@@ -493,6 +502,7 @@ const serveCmd = defineCommand({
         host: args.host,
         port: args.port,
         unsafeHost: !!args["unsafe-host"],
+        check: !!args.check,
       });
     } catch (err) {
       process.exitCode = handleFatal(err);

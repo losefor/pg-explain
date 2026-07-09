@@ -1,4 +1,5 @@
 import type { ConnectionOptions } from "../db/client.ts";
+import { formatPreflight, runPreflight, worstStatus } from "../monitor/preflight.ts";
 import type { StartMonitorOptions } from "../server/monitor-run.ts";
 import { ExitCode } from "../util/exit.ts";
 import { logInfo } from "../util/log.ts";
@@ -9,6 +10,8 @@ export interface MonitorArgs {
   project: string;
   once: boolean;
   retentionMs: number;
+  /** Run the onboarding checklist against the connection and exit — no collector. */
+  check?: boolean;
 }
 
 type ServerModule = { startMonitor: (opts: StartMonitorOptions) => Promise<void> };
@@ -19,6 +22,13 @@ type ServerModule = { startMonitor: (opts: StartMonitorOptions) => Promise<void>
  * so plain CLI use never loads the native store, mirroring `studio`.
  */
 export async function runMonitor(args: MonitorArgs): Promise<ExitCode> {
+  if (args.check) {
+    const checks = await runPreflight(args.connection);
+    logInfo(formatPreflight(args.project, checks));
+    const worst = worstStatus(checks);
+    return worst === "fail" ? ExitCode.Usage : ExitCode.Success;
+  }
+
   const controller = new AbortController();
   process.removeAllListeners("SIGINT");
   process.removeAllListeners("SIGTERM");

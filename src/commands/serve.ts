@@ -1,3 +1,4 @@
+import { formatPreflight, runPreflight, worstStatus } from "../monitor/preflight.ts";
 import { type FleetConfig, loadFleetConfig } from "../server/config-file.ts";
 import type { ServeHandle } from "../server/serve.ts";
 import { ExitCode } from "../util/exit.ts";
@@ -9,6 +10,8 @@ export interface ServeArgs {
   port?: string;
   /** Allow binding a non-loopback host (SSRF/credential risk). */
   unsafeHost: boolean;
+  /** Run the onboarding checklist against every project's connection and exit. */
+  check?: boolean;
 }
 
 type ServerModule = {
@@ -22,6 +25,19 @@ type ServerModule = {
  */
 export async function runServe(args: ServeArgs): Promise<ExitCode> {
   const cfg = loadFleetConfig(args.config);
+
+  if (args.check) {
+    const results = await Promise.all(
+      cfg.projects.map(async (p) => ({
+        name: p.name,
+        checks: await runPreflight({ dsn: p.dsn, connectTimeoutMs: 10_000 }),
+      })),
+    );
+    for (const r of results) logInfo(formatPreflight(r.name, r.checks));
+    const worst = worstStatus(results.flatMap((r) => r.checks));
+    return worst === "fail" ? ExitCode.Usage : ExitCode.Success;
+  }
+
   const host = args.host ?? cfg.host ?? "127.0.0.1";
   const port = args.port ? Number(args.port) : (cfg.port ?? 5177);
   if (!Number.isInteger(port) || port < 0 || port > 65535)
