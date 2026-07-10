@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { Hono } from "hono";
 import { beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../../src/config.ts";
 import { createApp } from "../../../src/server/app.ts";
+import { hashPassword, newApiKey } from "../../../src/server/auth.ts";
+import { openAuthStore } from "../../../src/server/store/auth.ts";
 import { openMonitorStore } from "../../../src/server/store/monitor.ts";
 import { openStore } from "../../../src/server/store/sqlite.ts";
 
@@ -12,7 +13,7 @@ const plan = readFileSync(
   "utf8",
 );
 
-let app: Hono;
+let app: ReturnType<typeof createApp>;
 beforeAll(() => {
   app = createApp({
     webRoot: "/nonexistent",
@@ -187,7 +188,7 @@ describe("studio API routes", () => {
 
 describe("studio API security", () => {
   const TOKEN = "0123456789abcdef0123456789abcdef";
-  let secured: Hono;
+  let secured: ReturnType<typeof createApp>;
 
   beforeAll(() => {
     secured = createApp({
@@ -247,5 +248,143 @@ describe("studio API security", () => {
       },
     });
     expect(res.status).toBe(200);
+  });
+});
+
+describe("team-mode auth", () => {
+  function buildTeamApp() {
+    const authStore = openAuthStore(":memory:");
+    const admin = authStore.createUser("admin", hashPassword("adminpw"), "admin");
+    const viewer = authStore.createUser("viewer", hashPassword("viewerpw"), "readonly");
+    const app = createApp({
+      webRoot: "/nonexistent",
+      store: openStore(":memory:"),
+      config: DEFAULT_CONFIG,
+      authToken: "should-be-ignored-in-team-mode",
+      authStore,
+    });
+    return { app, authStore, admin, viewer };
+  }
+
+  const login = async (app: ReturnType<typeof createApp>, username: string, password: string) => {
+    const res = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    const cookie = setCookie.split(";")[0] ?? "";
+    return { res, cookie };
+  };
+
+  it("a fresh authStore with zero users leaves local (token) mode intact", async () => {
+    const authStore = openAuthStore(":memory:");
+    const teamlessApp = createApp({
+      webRoot: "/nonexistent",
+      store: openStore(":memory:"),
+      config: DEFAULT_CONFIG,
+      authToken: "local-token",
+      authStore,
+    });
+    // The old bearer token still works — team mode never activated.
+    const res = await teamlessApp.request("/api/meta", {
+      headers: { authorization: "Bearer local-token" },
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects /api requests with no session and no API key", async () => {
+    const { app } = buildTeamApp();
+    const res = await app.request("/api/meta");
+    expect(res.status).toBe(401);
+    expect((await json(res)).error.code).toBe("PGX_UNAUTHORIZED");
+  });
+
+  it("ignores the old ephemeral bearer token once team mode is active", async () => {
+    const { app } = buildTeamApp();
+    const res = await app.request("/api/meta", {
+      headers: { authorization: "Bearer should-be-ignored-in-team-mode" },
+    });
+    expect(res.status).toBe(401); // that token means nothing in team mode
+  });
+
+  it("logs in, sets a session cookie, and the cookie authenticates subsequent requests", async () => {
+    const { app } = buildTeamApp();
+    const { res: loginRes, cookie } = await login(app, "admin", "adminpw");
+    expect(loginRes.status).toBe(200);
+    expect(cookie).toContain("pgx_session=");
+    expect(loginRes.headers.get("set-cookie")).toContain("HttpOnly");
+
+    const me = await app.request("/api/auth/me", { headers: { cookie } });
+    expect((await json(me)).username).toBe("admin");
+
+    const meta = await app.request("/api/meta", { headers: { cookie } });
+    expect(meta.status).toBe(200);
+  });
+
+  it("rejects a wrong password", async () => {
+    const { app } = buildTeamApp();
+    const { res } = await login(app, "admin", "wrong");
+    expect(res.status).toBe(401);
+  });
+
+  it("logout clears the session — the old cookie no longer authenticates", async () => {
+    const { app } = buildTeamApp();
+    const { cookie } = await login(app, "admin", "adminpw");
+    await app.request("/api/auth/logout", { method: "POST", headers: { cookie } });
+    const res = await app.request("/api/meta", { headers: { cookie } });
+    expect(res.status).toBe(401);
+  });
+
+  it("readonly can GET but a mutation is 403 without admin", async () => {
+    const { app } = buildTeamApp();
+    const { cookie } = await login(app, "viewer", "viewerpw");
+    const get = await app.request("/api/meta", { headers: { cookie } });
+    expect(get.status).toBe(200);
+
+    const mutate = await app.request("/api/connections", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "x" }),
+    });
+    expect(mutate.status).toBe(403);
+  });
+
+  it("admin can perform a mutation", async () => {
+    const { app } = buildTeamApp();
+    const { cookie } = await login(app, "admin", "adminpw");
+    const res = await app.request("/api/connections", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "prod" }),
+    });
+    expect(res.status).toBe(201);
+  });
+
+  it("authenticates a request with an API key and enforces its own role", async () => {
+    const { app, authStore } = buildTeamApp();
+    const key = newApiKey();
+    authStore.createApiKey("ci-readonly", key.lookup, key.secretHash, "readonly");
+
+    const get = await app.request("/api/meta", {
+      headers: { authorization: `Bearer ${key.token}` },
+    });
+    expect(get.status).toBe(200);
+
+    const mutate = await app.request("/api/connections", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "x" }),
+    });
+    expect(mutate.status).toBe(403); // this key's role is readonly
+  });
+
+  it("rejects an API key with a valid shape but wrong secret", async () => {
+    const { app, authStore } = buildTeamApp();
+    const key = newApiKey();
+    authStore.createApiKey("ci-bot", key.lookup, key.secretHash, "admin");
+    const forged = `pgx_${key.lookup}_${"0".repeat(48)}`;
+    const res = await app.request("/api/meta", { headers: { authorization: `Bearer ${forged}` } });
+    expect(res.status).toBe(401);
   });
 });

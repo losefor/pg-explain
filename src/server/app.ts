@@ -2,11 +2,15 @@ import { timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { type Context, Hono } from "hono";
+import { getCookie } from "hono/cookie";
 import type { PgExplainConfig } from "../config.ts";
 import { AppError, scrubCredentials } from "../diagnostics/diagnostic.ts";
+import { hashToken, parseApiKey } from "./auth.ts";
 import { alertRoutes } from "./routes/alerts.ts";
+import { authRoutes, SESSION_COOKIE, SESSION_IDLE_MS } from "./routes/auth.ts";
 import { apiRoutes } from "./routes/index.ts";
 import { monitorRoutes } from "./routes/monitor.ts";
+import type { AuthStore } from "./store/auth.ts";
 import type { MonitorStore } from "./store/monitor.ts";
 import type { Store } from "./store/sqlite.ts";
 
@@ -18,15 +22,30 @@ export interface AppOptions {
   monitorStore?: MonitorStore;
   config: PgExplainConfig;
   /**
-   * Bearer token required on every /api request. startStudio ALWAYS sets this —
-   * the API holds DB credentials and executes SQL, so it must never be reachable
-   * by other local processes or by a web page CSRF-ing localhost. Omit only in
-   * tests that exercise routes directly.
+   * Bearer token required on every /api request. startStudio ALWAYS sets this in
+   * local mode (no users) — the API holds DB credentials and runs SQL, so it must
+   * never be reachable by other local processes or a web page CSRF-ing localhost.
+   * Ignored once team mode is active (authStore has users) — team auth replaces
+   * it entirely. Omit only in tests that exercise routes directly.
    */
   authToken?: string;
   /** Extra hostname accepted in Host/Origin checks (set for --unsafe-host binds). */
   allowedHost?: string;
+  /**
+   * Team-auth store. Presence alone doesn't enable team mode — listUsers().length
+   * > 0 does. A fresh authStore with zero users leaves local (token) mode intact,
+   * so plain single-user use is never forced through a login screen.
+   */
+  authStore?: AuthStore;
 }
+
+/** The identity a team-mode request authenticated as (session or API key). */
+export interface AuthedUser {
+  username: string;
+  role: string;
+}
+
+export type AppEnv = { Variables: { authUser?: AuthedUser } };
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -47,8 +66,8 @@ const MIME: Record<string, string> = {
  * fallback. Any thrown AppError becomes its actionable Diagnostic (credentials
  * scrubbed) so the UI shows the same guidance as the CLI.
  */
-export function createApp(opts: AppOptions): Hono {
-  const app = new Hono();
+export function createApp(opts: AppOptions): Hono<AppEnv> {
+  const app = new Hono<AppEnv>();
   const webRoot = resolve(opts.webRoot);
 
   // ── request-origin hardening ─────────────────────────────────────────────
@@ -113,7 +132,49 @@ export function createApp(opts: AppOptions): Hono {
     );
   });
 
-  if (opts.authToken) {
+  const teamMode = !!opts.authStore && opts.authStore.listUsers().length > 0;
+
+  if (teamMode && opts.authStore) {
+    const authStore = opts.authStore;
+    // The gate must be registered BEFORE authRoutes (Hono/Express-style: .use()
+    // only wraps routes registered after it) — otherwise /api/auth/me never sees
+    // the authUser the gate sets, and would need its own duplicate cookie check.
+    app.use("/api/*", async (c, next) => {
+      if (c.req.path === "/api/auth/login") return next();
+
+      const cookieToken = getCookie(c, SESSION_COOKIE);
+      const session = cookieToken
+        ? authStore.touchSession(hashToken(cookieToken), Date.now(), SESSION_IDLE_MS)
+        : null;
+      if (session) {
+        c.set("authUser", session);
+        return roleGate(c, next, session.role);
+      }
+
+      const bearer = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
+      const parsed = bearer ? parseApiKey(bearer) : null;
+      const key = parsed ? authStore.getApiKeyByLookup(parsed.lookup) : null;
+      if (parsed && key && hashToken(parsed.secret) === key.secretHash) {
+        authStore.touchApiKey(key.id, Date.now());
+        c.set("authUser", { username: key.name, role: key.role });
+        return roleGate(c, next, key.role);
+      }
+
+      return c.json(
+        {
+          error: {
+            code: "PGX_UNAUTHORIZED",
+            severity: "error",
+            title: "Login required",
+            detail: "This studio requires an account.",
+            remediation: { summary: "Log in, or authenticate with an API key." },
+          },
+        },
+        401,
+      );
+    });
+    app.route("/", authRoutes(authStore));
+  } else if (opts.authToken) {
     const expected = opts.authToken;
     app.use("/api/*", async (c, next) => {
       const given = c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
@@ -280,6 +341,19 @@ function tokenEquals(given: string, expected: string): boolean {
   const a = Buffer.from(given);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Team-mode role gate: readonly may only read; admin is required for anything
+ *  that mutates. A blanket method-based rule, not a per-route ACL. */
+function roleGate(c: Context, next: () => Promise<void>, role: string): Promise<void> | Response {
+  const mutating = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
+  if (mutating && role !== "admin") {
+    return c.json(
+      { error: { code: "PGX_FORBIDDEN", title: "Admin role required for this action" } },
+      403,
+    );
+  }
+  return next();
 }
 
 function forbidden(detail: string): { error: Record<string, unknown> } {

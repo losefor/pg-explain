@@ -10,12 +10,17 @@ export interface ServeArgs {
   port?: string;
   /** Allow binding a non-loopback host (SSRF/credential risk). */
   unsafeHost: boolean;
+  /** Acknowledge binding non-loopback with zero users configured (team auth). */
+  unsafeNoAuth?: boolean;
   /** Run the onboarding checklist against every project's connection and exit. */
   check?: boolean;
 }
 
 type ServerModule = {
-  startServe: (cfg: FleetConfig, opts: { host: string; port: number }) => Promise<ServeHandle>;
+  startServe: (
+    cfg: FleetConfig,
+    opts: { host: string; port: number; unsafeNoAuth?: boolean },
+  ) => Promise<ServeHandle>;
 };
 
 /**
@@ -52,7 +57,7 @@ export async function runServe(args: ServeArgs): Promise<ExitCode> {
   }
 
   const mod = (await import(new URL("./server.js", import.meta.url).href)) as ServerModule;
-  const server = await mod.startServe(cfg, { host, port });
+  const server = await mod.startServe(cfg, { host, port, unsafeNoAuth: args.unsafeNoAuth });
 
   const pwWhere =
     server.passwordStorage === "keychain" ? "OS keychain" : "local file (~/.pgexplain, 0600)";

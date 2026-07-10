@@ -1,4 +1,3 @@
-import type { Hono } from "hono";
 import pg from "pg";
 import { GenericContainer, type StartedTestContainer, Wait } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -12,7 +11,7 @@ const VERSIONS = (process.env.PGEXPLAIN_IT_PG_VERSIONS ?? process.env.PG_VERSION
 
 describe.each(VERSIONS)("Studio API against PostgreSQL %s", (version) => {
   let container: StartedTestContainer;
-  let app: Hono;
+  let app: ReturnType<typeof createApp>;
   let dsn: string;
 
   beforeAll(async () => {

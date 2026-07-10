@@ -1,6 +1,7 @@
 import { defineCommand, runMain } from "citty";
 import pkg from "../package.json" with { type: "json" };
 import { runAnalyze } from "./commands/analyze.ts";
+import { runApiKeys } from "./commands/apikeys.ts";
 import { runCompletion } from "./commands/completion.ts";
 import { runDiff } from "./commands/diff.ts";
 import type { EmitOptions } from "./commands/emit.ts";
@@ -9,6 +10,7 @@ import { runMonitor } from "./commands/monitor.ts";
 import { runRun } from "./commands/run.ts";
 import { runServe } from "./commands/serve.ts";
 import { runStudio } from "./commands/studio.ts";
+import { runUsers } from "./commands/users.ts";
 import { loadConfig } from "./config.ts";
 import type { Diagnostic, Severity } from "./core/model.ts";
 import type { ConnectionOptions } from "./db/client.ts";
@@ -130,8 +132,25 @@ function usageError(title: string, fix: string): AppError {
   return new AppError(diagnostic, ExitCode.Usage);
 }
 
+/**
+ * Duck-typed AppError check, not `instanceof`: `studio`/`monitor`/`serve` dynamically
+ * import the server bundle (dist/server.js), a SEPARATE tsup entry with its own
+ * inlined copy of the AppError class — so an AppError thrown there fails `instanceof
+ * AppError` in this bundle even though it's structurally identical. Shape-check the
+ * two fields we actually need instead of the prototype chain.
+ */
+function isAppErrorLike(err: unknown): err is { diagnostic: Diagnostic; exitCode: ExitCode } {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "diagnostic" in err &&
+    "exitCode" in err &&
+    typeof (err as { diagnostic: unknown }).diagnostic === "object"
+  );
+}
+
 function handleFatal(err: unknown): ExitCode {
-  if (err instanceof AppError) {
+  if (err instanceof AppError || isAppErrorLike(err)) {
     logError(formatDiagnostic(err.diagnostic));
     return err.exitCode;
   }
@@ -390,6 +409,10 @@ const studioCmd = defineCommand({
       type: "boolean",
       description: "Allow binding a non-loopback host (SSRF/credential risk)",
     },
+    "unsafe-no-auth": {
+      type: "boolean",
+      description: "Acknowledge binding non-loopback with zero users configured (team auth)",
+    },
     debug: { type: "boolean", description: "Print stack traces on internal errors" },
   },
   async run({ args }) {
@@ -404,6 +427,7 @@ const studioCmd = defineCommand({
         port,
         open: !args["no-open"],
         unsafeHost: !!args["unsafe-host"],
+        unsafeNoAuth: !!args["unsafe-no-auth"],
       });
     } catch (err) {
       process.exitCode = handleFatal(err);
@@ -488,6 +512,10 @@ const serveCmd = defineCommand({
       type: "boolean",
       description: "Allow binding a non-loopback host (SSRF/credential risk)",
     },
+    "unsafe-no-auth": {
+      type: "boolean",
+      description: "Acknowledge binding non-loopback with zero users configured (team auth)",
+    },
     check: {
       type: "boolean",
       description: "Run the onboarding checklist against every project's connection and exit",
@@ -502,11 +530,134 @@ const serveCmd = defineCommand({
         host: args.host,
         port: args.port,
         unsafeHost: !!args["unsafe-host"],
+        unsafeNoAuth: !!args["unsafe-no-auth"],
         check: !!args.check,
       });
     } catch (err) {
       process.exitCode = handleFatal(err);
     }
+  },
+});
+
+// ── users subcommand ──────────────────────────────────────────────────────────
+
+function usersRun(action: "add" | "list" | "passwd" | "rm") {
+  return async ({ args }: { args: Record<string, unknown> }) => {
+    try {
+      applyGlobalFlags(args);
+      const role = args.role as string | undefined;
+      if (role && role !== "admin" && role !== "readonly") {
+        throw usageError(`Invalid --role '${role}'`, "Use 'admin' or 'readonly'.");
+      }
+      process.exitCode = await runUsers({
+        action,
+        username: args.username as string | undefined,
+        role: role as "admin" | "readonly" | undefined,
+        password: args.password as string | undefined,
+      });
+    } catch (err) {
+      process.exitCode = handleFatal(err);
+    }
+  };
+}
+
+const usersCmd = defineCommand({
+  meta: {
+    name: "users",
+    description: "Manage team-auth accounts (login required once any exist).",
+  },
+  subCommands: {
+    add: defineCommand({
+      meta: { name: "add", description: "Create a team-auth account." },
+      args: {
+        username: { type: "positional", required: true },
+        role: { type: "string", default: "readonly", description: "admin | readonly" },
+        password: {
+          type: "string",
+          description: "Set explicitly (else auto-generated and printed once)",
+        },
+        debug: { type: "boolean", description: "Print stack traces on internal errors" },
+      },
+      run: usersRun("add"),
+    }),
+    list: defineCommand({
+      meta: { name: "list", description: "List team-auth accounts." },
+      args: { debug: { type: "boolean", description: "Print stack traces on internal errors" } },
+      run: usersRun("list"),
+    }),
+    passwd: defineCommand({
+      meta: {
+        name: "passwd",
+        description: "Reset a user's password (ends their existing sessions).",
+      },
+      args: {
+        username: { type: "positional", required: true },
+        password: {
+          type: "string",
+          description: "Set explicitly (else auto-generated and printed once)",
+        },
+        debug: { type: "boolean", description: "Print stack traces on internal errors" },
+      },
+      run: usersRun("passwd"),
+    }),
+    rm: defineCommand({
+      meta: { name: "rm", description: "Remove a team-auth account." },
+      args: {
+        username: { type: "positional", required: true },
+        debug: { type: "boolean", description: "Print stack traces on internal errors" },
+      },
+      run: usersRun("rm"),
+    }),
+  },
+});
+
+// ── apikeys subcommand ────────────────────────────────────────────────────────
+
+function apikeysRun(action: "create" | "list" | "rm") {
+  return async ({ args }: { args: Record<string, unknown> }) => {
+    try {
+      applyGlobalFlags(args);
+      const role = args.role as string | undefined;
+      if (role && role !== "admin" && role !== "readonly") {
+        throw usageError(`Invalid --role '${role}'`, "Use 'admin' or 'readonly'.");
+      }
+      process.exitCode = await runApiKeys({
+        action,
+        name: args.name as string | undefined,
+        role: role as "admin" | "readonly" | undefined,
+        id: args.id as string | undefined,
+      });
+    } catch (err) {
+      process.exitCode = handleFatal(err);
+    }
+  };
+}
+
+const apikeysCmd = defineCommand({
+  meta: { name: "apikeys", description: "Manage API keys for machine access (team mode)." },
+  subCommands: {
+    create: defineCommand({
+      meta: { name: "create", description: "Create an API key." },
+      args: {
+        name: { type: "positional", required: true },
+        role: { type: "string", default: "readonly", description: "admin | readonly" },
+        debug: { type: "boolean", description: "Print stack traces on internal errors" },
+      },
+      run: apikeysRun("create"),
+    }),
+    list: defineCommand({
+      meta: { name: "list", description: "List API keys." },
+      args: { debug: { type: "boolean", description: "Print stack traces on internal errors" } },
+      run: apikeysRun("list"),
+    }),
+    rm: defineCommand({
+      meta: { name: "rm", description: "Remove an API key by id (see `apikeys list`)." },
+      args: {
+        id: { type: "positional", required: true },
+        debug: { type: "boolean", description: "Print stack traces on internal errors" },
+      },
+      run: apikeysRun("rm"),
+    }),
   },
 });
 
@@ -571,7 +722,11 @@ if (argv[0] === "completion") {
               ? runMain(monitorCmd, { rawArgs: argv.slice(1) })
               : argv[0] === "serve"
                 ? runMain(serveCmd, { rawArgs: argv.slice(1) })
-                : runMain(main, { rawArgs: argv });
+                : argv[0] === "users"
+                  ? runMain(usersCmd, { rawArgs: argv.slice(1) })
+                  : argv[0] === "apikeys"
+                    ? runMain(apikeysCmd, { rawArgs: argv.slice(1) })
+                    : runMain(main, { rawArgs: argv });
 
   started.catch((err) => {
     process.exitCode = handleFatal(err);

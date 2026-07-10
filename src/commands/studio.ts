@@ -9,6 +9,8 @@ export interface StudioArgs {
   open: boolean;
   /** Allow binding a non-loopback host (SSRF/credential risk). */
   unsafeHost: boolean;
+  /** Acknowledge binding non-loopback with zero users configured (team auth). */
+  unsafeNoAuth?: boolean;
 }
 
 type ServerModule = { startStudio: (opts: StartOptions) => Promise<StudioServer> };
@@ -27,7 +29,11 @@ export async function runStudio(args: StudioArgs): Promise<ExitCode> {
   // CLI bundle, so plain CLI use never loads it and a broken native module can't
   // break `pg-explain analyze`.
   const mod = (await import(new URL("./server.js", import.meta.url).href)) as ServerModule;
-  const server = await mod.startStudio({ host: args.host, port: args.port });
+  const server = await mod.startStudio({
+    host: args.host,
+    port: args.port,
+    unsafeNoAuth: args.unsafeNoAuth,
+  });
 
   const pwWhere =
     server.passwordStorage === "keychain" ? "OS keychain" : "local file (~/.pgexplain, 0600)";

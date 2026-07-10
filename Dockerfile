@@ -31,5 +31,9 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
 # --unsafe-host: containers must bind 0.0.0.0 to be reachable at all (127.0.0.1
 # inside a container isn't reachable from outside it) — put a reverse proxy in
 # front for TLS/network exposure control, per docs/deploy.md.
-ENTRYPOINT ["node", "dist/cli.js", "serve", "--host", "0.0.0.0", "--unsafe-host"]
+# --unsafe-no-auth: the ephemeral per-session token (still required on every
+# request either way) is this image's default protection until you add a team
+# account — run `docker exec <container> node dist/cli.js users add ...` then
+# restart the container to require login instead. See docs/deploy.md.
+ENTRYPOINT ["node", "dist/cli.js", "serve", "--host", "0.0.0.0", "--unsafe-host", "--unsafe-no-auth"]
 CMD ["--config", "/config/pgexplain.json"]

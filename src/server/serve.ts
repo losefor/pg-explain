@@ -18,10 +18,15 @@ export interface ServeHandle {
 
 export async function startServe(
   cfg: FleetConfig,
-  opts: { host: string; port: number },
+  opts: { host: string; port: number; unsafeNoAuth?: boolean },
 ): Promise<ServeHandle> {
   const monitorStore = openMonitorStore();
-  const studio = await startStudio({ host: opts.host, port: opts.port, monitorStore });
+  const studio = await startStudio({
+    host: opts.host,
+    port: opts.port,
+    monitorStore,
+    unsafeNoAuth: opts.unsafeNoAuth,
+  });
   const controller = new AbortController();
 
   // One collector per project. A project that fails startup (extension missing,
