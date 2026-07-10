@@ -219,6 +219,11 @@ export interface Settings {
   rules: Record<string, { enabled?: boolean; severity?: Severity }>;
 }
 
+export interface AuthUser {
+  username: string;
+  role: "admin" | "readonly" | string;
+}
+
 export interface ApiError {
   code: string;
   title: string;
@@ -437,6 +442,14 @@ export const api = {
       call<{ fingerprint: MonitorFingerprint; samples: QueryStatsSample[] }>(
         withProject(`/api/monitor/fingerprints/${encodeURIComponent(queryid)}?window=${windowS}`, project),
       ),
+  },
+  auth: {
+    // /api/auth/me distinguishes the three states by status: 404 (route doesn't
+    // exist — local/token mode), 401 (team mode, not logged in), 200 (logged in).
+    me: () => call<AuthUser>("/api/auth/me"),
+    login: (username: string, password: string) =>
+      call<AuthUser>("/api/auth/login", jsonInit({ username, password })),
+    logout: () => call<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   },
   export: async (runId: string, format: "markdown" | "html" | "text"): Promise<string> => {
     const res = await fetch("/api/export", withAuth(jsonInit({ runId, format })));
