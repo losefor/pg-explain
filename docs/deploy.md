@@ -24,6 +24,50 @@ isn't reachable from outside it). Control actual exposure with the port
 mapping (bind to `127.0.0.1:5177:5177` and put a reverse proxy in front, as
 above) or Docker network policy, not with pgexplain's own host check.
 
+## Team auth
+
+Two modes, chosen automatically by whether any user account exists:
+
+- **Local mode** (default, zero users): every `/api` request needs the
+  ephemeral per-session token printed in the studio URL. Fine for a single
+  operator or a container reachable only through your own reverse proxy /
+  VPN. This is what the image ships with — `--unsafe-no-auth` in the
+  entrypoint is an explicit acknowledgment of exactly this.
+- **Team mode** (one or more users): the token stops working; everyone logs
+  in with a username/password (session cookie) or an API key
+  (`Authorization: Bearer pgx_<lookup>_<secret>`), each with a role —
+  `readonly` (GET only) or `admin` (can mutate: connections, alerts, other
+  users).
+
+Add the first account (in the container, or directly if you're running the
+binary):
+
+```
+docker exec pgexplain node dist/cli.js users add alice --role admin
+# or, running the CLI yourself against the same PGEXPLAIN_DATA_DIR:
+pg-explain users add alice --role admin
+```
+
+This prints a generated password once (or pass `--password ...` yourself).
+**Team mode only takes effect on the next restart** — the running process
+decided its mode at boot. Once restarted, non-loopback binds no longer need
+`--unsafe-no-auth` at all (a real account is now the protection), though
+leaving it in the container entrypoint is harmless since it only matters
+when zero users exist.
+
+Manage accounts and machine credentials:
+
+```
+pg-explain users add <username> [--role admin|readonly] [--password ...]
+pg-explain users list
+pg-explain users passwd <username> [--password ...]   # also ends their sessions
+pg-explain users rm <username>
+
+pg-explain apikeys create <name> [--role admin|readonly]   # token shown once
+pg-explain apikeys list
+pg-explain apikeys rm <id>
+```
+
 Config lives at `/config/pgexplain.json` (read-only mount) and uses
 `${VAR}` substitution for DSN passwords — see
 [examples/pgexplain.fleet.json](../examples/pgexplain.fleet.json). Never bake
