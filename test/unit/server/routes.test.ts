@@ -4,6 +4,7 @@ import type { Hono } from "hono";
 import { beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../../src/config.ts";
 import { createApp } from "../../../src/server/app.ts";
+import { openMonitorStore } from "../../../src/server/store/monitor.ts";
 import { openStore } from "../../../src/server/store/sqlite.ts";
 
 const plan = readFileSync(
@@ -52,6 +53,55 @@ describe("studio API routes", () => {
     const spa = await app.request("/");
     expect(spa.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     expect(spa.headers.get("cache-control")).toBeNull();
+  });
+
+  it("GET /healthz is a bare liveness pulse, unauthenticated", async () => {
+    const secured = createApp({
+      webRoot: "/nonexistent",
+      store: openStore(":memory:"),
+      config: DEFAULT_CONFIG,
+      authToken: "s3cret",
+    });
+    const res = await secured.request("/healthz"); // no Authorization header
+    expect(res.status).toBe(200);
+    expect(await json(res)).toEqual({ ok: true });
+  });
+
+  it("GET /readyz reports ok with no monitor store attached", async () => {
+    const res = await app.request("/readyz");
+    expect(res.status).toBe(200);
+    expect(await json(res)).toEqual({ ok: true });
+  });
+
+  it("GET /readyz reflects a fresh project as ready and a stale one as not", async () => {
+    const monitorStore = openMonitorStore(":memory:");
+    const withMonitor = createApp({
+      webRoot: "/nonexistent",
+      store: openStore(":memory:"),
+      monitorStore,
+      config: DEFAULT_CONFIG,
+    });
+    // Only "default" exists, never ticked (no collector) — not stale, not errored.
+    let res = await withMonitor.request("/readyz");
+    expect(res.status).toBe(200);
+    expect((await json(res)).ok).toBe(true);
+
+    // A project with a heartbeat older than the staleness threshold flips readyz.
+    const id = monitorStore.resolveProject("prod");
+    monitorStore.recordTick(id, Date.now() - 10 * 60 * 1000);
+    res = await withMonitor.request("/readyz");
+    const body = await json(res);
+    expect(res.status).toBe(503);
+    expect(body.ok).toBe(false);
+    expect(body.stale).toContain("prod");
+
+    // A fresh tick clears staleness; an error still fails readiness.
+    monitorStore.recordTick(id, Date.now(), "connection refused");
+    res = await withMonitor.request("/readyz");
+    const body2 = await json(res);
+    expect(res.status).toBe(503);
+    expect(body2.errored).toContain("prod");
+    monitorStore.close();
   });
 
   it("POST /api/analyze returns a report and saves history", async () => {

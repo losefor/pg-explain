@@ -81,6 +81,38 @@ export function createApp(opts: AppOptions): Hono {
     if (c.req.path.startsWith("/api")) c.header("Cache-Control", "no-store");
   });
 
+  // Unauthenticated (mounted before the bearer-token check below) so an
+  // orchestrator's health probe never needs the session token. Neither leaks data:
+  // healthz is a bare liveness pulse, readyz reports only booleans + counts.
+  app.get("/healthz", (c) => c.json({ ok: true }));
+  app.get("/readyz", (c) => {
+    try {
+      opts.store.listConnections(); // cheapest real query — throws if the store is closed/broken
+    } catch {
+      return c.json({ ok: false, reason: "store unavailable" }, 503);
+    }
+    if (!opts.monitorStore) return c.json({ ok: true });
+    // ponytail: fixed 3-min staleness rather than 3x each project's configured
+    // interval (that would need threading FleetConfig into createApp). Revisit if
+    // a fleet legitimately runs collectors slower than 3 minutes apart.
+    const STALE_MS = 180_000;
+    const projects = opts.monitorStore.listProjects();
+    const stale = projects.filter(
+      (p) => p.lastTickTs != null && Date.now() - p.lastTickTs > STALE_MS,
+    );
+    const errored = projects.filter((p) => p.lastError);
+    const ok = stale.length === 0 && errored.length === 0;
+    return c.json(
+      {
+        ok,
+        projects: projects.length,
+        stale: stale.map((p) => p.name),
+        errored: errored.map((p) => p.name),
+      },
+      ok ? 200 : 503,
+    );
+  });
+
   if (opts.authToken) {
     const expected = opts.authToken;
     app.use("/api/*", async (c, next) => {

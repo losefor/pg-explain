@@ -1,0 +1,25 @@
+# docker compose -f examples/docker-compose.yml up
+# Put pgexplain.fleet.json (see examples/pgexplain.fleet.json) at ./config/pgexplain.json
+# and a reverse proxy (Caddy/nginx/Traefik) in front for TLS — see docs/deploy.md.
+services:
+  pgexplain:
+    build: ..
+    image: pgexplain:local
+    restart: unless-stopped
+    ports:
+      - "5177:5177"
+    volumes:
+      - pgexplain-data:/data
+      - ./config:/config:ro
+    environment:
+      # Referenced by ${VAR} substitution inside pgexplain.json — never put
+      # secrets in the config file itself.
+      PGX_PROD_PASSWORD: "${PGX_PROD_PASSWORD}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5177/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+
+volumes:
+  pgexplain-data:
