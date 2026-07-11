@@ -25,6 +25,9 @@ describe("renderMetrics", () => {
       dTupDeleted: 0,
       dTempBytes: 0,
       cacheHitRatio: 0.97,
+      maxConnections: null,
+      idleInTxMaxAgeS: null,
+      longestTxnAgeS: null,
     });
     store.recordTick(projectId, 2000);
     store.upsertFingerprint(projectId, {

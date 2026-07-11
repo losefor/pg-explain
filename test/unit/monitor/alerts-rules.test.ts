@@ -11,6 +11,8 @@ const inputs = (over: Partial<AlertInputs> = {}): AlertInputs => ({
   deadlocks: 0,
   regressions: [],
   severities: [],
+  connectionSaturation: null,
+  idleInTxAgeSeconds: null,
   ...over,
 });
 const r = (type: AlertRule["type"], params: Record<string, number | string> = {}): AlertRule => ({

@@ -11,7 +11,9 @@ export type RuleType =
   | "deadlocks"
   | "db_unreachable"
   | "regression"
-  | "query_severity";
+  | "query_severity"
+  | "connection_saturation"
+  | "idle_in_tx_age";
 
 export interface AlertRule {
   id: string;
@@ -33,6 +35,10 @@ export interface AlertInputs {
   regressions: { queryid: string; detail: string }[];
   /** Recent top queries with their worst finding severity (subject = queryid). */
   severities: { queryid: string; severity: string | null }[];
+  /** numbackends / max_connections, 0-1+ (null if max_connections is unknown). */
+  connectionSaturation: number | null;
+  /** Oldest "idle in transaction" backend, in seconds (null if none). */
+  idleInTxAgeSeconds: number | null;
 }
 
 /** A per-tick problem signal for one (rule, subject). */
@@ -106,6 +112,28 @@ export function evaluateRules(
             detail: `Top query has a ${s.severity ?? "?"} finding`,
           });
         }
+        break;
+      }
+      case "connection_saturation": {
+        const threshold = Number(r.params.threshold ?? 0.9);
+        const v = inputs.connectionSaturation;
+        out.push({
+          ruleId: r.id,
+          subject: DB,
+          active: v != null && v >= threshold,
+          detail: `Connections at ${v == null ? "n/a" : `${(v * 100).toFixed(0)}%`} of max_connections (>= ${(threshold * 100).toFixed(0)}%)`,
+        });
+        break;
+      }
+      case "idle_in_tx_age": {
+        const thresholdS = Number(r.params.thresholdSeconds ?? 300);
+        const v = inputs.idleInTxAgeSeconds;
+        out.push({
+          ruleId: r.id,
+          subject: DB,
+          active: v != null && v >= thresholdS,
+          detail: `Idle-in-transaction session open for ${v == null ? "n/a" : `${Math.round(v)}s`} (>= ${thresholdS}s)`,
+        });
         break;
       }
     }

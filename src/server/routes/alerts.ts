@@ -16,6 +16,8 @@ const RULE_TYPES: RuleType[] = [
   "db_unreachable",
   "regression",
   "query_severity",
+  "connection_saturation",
+  "idle_in_tx_age",
 ];
 
 const ChannelSchema = z.object({

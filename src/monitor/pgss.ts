@@ -1,12 +1,12 @@
 /**
- * Read-only snapshots of pg_stat_statements and pg_stat_database for the collector.
- * All fetches go through the existing `queryReadOnly` path (fresh read-only
- * connection per call). pg returns bigint/numeric columns as strings, so every
- * cumulative counter is coerced with Number(); queryid stays TEXT (int8, may be
- * negative — coercing would lose precision).
+ * Read-only snapshot of pg_stat_statements for the collector. All fetches go
+ * through the existing `queryReadOnly` path (fresh read-only connection per
+ * call). pg returns bigint/numeric columns as strings, so every cumulative
+ * counter is coerced with Number(); queryid stays TEXT (int8, may be negative
+ * — coercing would lose precision).
  */
 import { type ConnectionOptions, queryReadOnly } from "../db/client.ts";
-import type { PgStatDbRow, PgssRow } from "./deltas.ts";
+import type { PgssRow } from "./deltas.ts";
 
 const num = (v: unknown): number => Number(v ?? 0);
 
@@ -64,28 +64,7 @@ export async function snapshotStatements(
   }));
 }
 
-/** Snapshot the current database's row in pg_stat_database (health gauges). */
-export async function snapshotDatabase(conn: ConnectionOptions): Promise<PgStatDbRow> {
-  const rows = await queryReadOnly<Record<string, unknown>>(
-    conn,
-    `SELECT numbackends, xact_commit, xact_rollback, deadlocks,
-            tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted,
-            temp_bytes, blks_hit, blks_read
-     FROM pg_stat_database WHERE datname = current_database()`,
-  );
-  const r = rows[0] ?? {};
-  return {
-    numbackends: num(r.numbackends),
-    xactCommit: num(r.xact_commit),
-    xactRollback: num(r.xact_rollback),
-    deadlocks: num(r.deadlocks),
-    tupReturned: num(r.tup_returned),
-    tupFetched: num(r.tup_fetched),
-    tupInserted: num(r.tup_inserted),
-    tupUpdated: num(r.tup_updated),
-    tupDeleted: num(r.tup_deleted),
-    tempBytes: num(r.temp_bytes),
-    blksHit: num(r.blks_hit),
-    blksRead: num(r.blks_read),
-  };
-}
+// pg_stat_database is now folded into activity.ts's snapshotDbAndActivity — merged
+// into the SAME query as pg_stat_activity so the collector's tick opens one fewer
+// connection (a live-testcontainers run found a third short-lived connection per
+// tick reliably destabilized the integration suite — see activity.ts's header).

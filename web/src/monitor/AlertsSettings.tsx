@@ -10,6 +10,8 @@ const RULE_TYPES: { type: AlertRuleType; label: string }[] = [
   { type: "db_unreachable", label: "Database unreachable" },
   { type: "regression", label: "Query regression" },
   { type: "query_severity", label: "Top query has a finding" },
+  { type: "connection_saturation", label: "Connection saturation high" },
+  { type: "idle_in_tx_age", label: "Idle-in-transaction session too old" },
 ];
 
 const uuid = (): string => crypto.randomUUID();
@@ -97,7 +99,15 @@ export function AlertsSettings({ onBack, project }: { onBack: () => void; projec
 
   const addRule = async (type: AlertRuleType) => {
     const params: Record<string, number | string> =
-      type === "cache_hit_low" ? { threshold: 0.9, fireAfter: 3 } : type === "query_severity" ? { minSeverity: "warn" } : {};
+      type === "cache_hit_low"
+        ? { threshold: 0.9, fireAfter: 3 }
+        : type === "query_severity"
+          ? { minSeverity: "warn" }
+          : type === "connection_saturation"
+            ? { threshold: 0.9 }
+            : type === "idle_in_tx_age"
+              ? { thresholdSeconds: 300 }
+              : {};
     await api.monitor.saveRule(
       { id: uuid(), type, params, channelIds: channels.map((c) => c.id), enabled: true },
       project,

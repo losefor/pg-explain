@@ -287,7 +287,9 @@ export type AlertRuleType =
   | "deadlocks"
   | "db_unreachable"
   | "regression"
-  | "query_severity";
+  | "query_severity"
+  | "connection_saturation"
+  | "idle_in_tx_age";
 
 export interface AlertRule {
   id: string;
@@ -335,6 +337,15 @@ export interface DbHealthSample {
   dTupDeleted: number;
   dTempBytes: number;
   cacheHitRatio: number | null;
+  maxConnections: number | null;
+  idleInTxMaxAgeS: number | null;
+  longestTxnAgeS: number | null;
+}
+
+export interface WaitCountSample {
+  waitEventType: string;
+  waitEvent: string;
+  n: number;
 }
 
 // ── auth ──────────────────────────────────────────────────────────────────────
@@ -405,6 +416,10 @@ export const api = {
       ),
     health: (windowS: number, project?: string) =>
       call<{ samples: DbHealthSample[] }>(withProject(`/api/monitor/health?window=${windowS}`, project)),
+    activity: (windowS: number, project?: string) =>
+      call<{ waitCounts: WaitCountSample[] }>(
+        withProject(`/api/monitor/activity?window=${windowS}`, project),
+      ),
     events: (windowS: number, project?: string) =>
       call<{ events: RegressionEvent[] }>(withProject(`/api/monitor/events?window=${windowS}`, project)),
     listRules: (project?: string) =>

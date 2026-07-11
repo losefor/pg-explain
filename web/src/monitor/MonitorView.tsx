@@ -9,6 +9,7 @@ import {
   type ProjectInfo,
   type RegressionEvent,
   type TopQuery,
+  type WaitCountSample,
 } from "../lib/api.ts";
 import { AlertsSettings } from "./AlertsSettings.tsx";
 import { Dashboard } from "./Dashboard.tsx";
@@ -43,6 +44,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const [windowS, setWindowS] = useState(3600);
   const [queries, setQueries] = useState<TopQuery[]>([]);
   const [health, setHealth] = useState<DbHealthSample[]>([]);
+  const [waitCounts, setWaitCounts] = useState<WaitCountSample[]>([]);
   const [events, setEvents] = useState<RegressionEvent[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [project, setProject] = useState("default");
@@ -55,14 +57,16 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [top, h, ev, proj] = await Promise.all([
+      const [top, h, wc, ev, proj] = await Promise.all([
         api.monitor.top(windowS, 50, project),
         api.monitor.health(windowS, project),
+        api.monitor.activity(windowS, project),
         api.monitor.events(windowS, project),
         api.monitor.projects(),
       ]);
       setQueries(top.queries);
       setHealth(h.samples);
+      setWaitCounts(wc.waitCounts);
       setEvents(ev.events);
       setProjects(proj.projects);
       setErr(null);
@@ -176,7 +180,7 @@ export function MonitorView({ onBack }: { onBack: () => void }) {
             <Dashboard onSelectQuery={setSelected} project={project} />
             <section className="space-y-3">
               <h2 className="text-sm uppercase tracking-wide text-muted-foreground">Database health</h2>
-              <DbHealth samples={health} />
+              <DbHealth samples={health} waitCounts={waitCounts} />
             </section>
           </>
         ) : (

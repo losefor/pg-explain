@@ -44,6 +44,16 @@ export interface DbHealthSample {
   dTupDeleted: number;
   dTempBytes: number;
   cacheHitRatio: number | null;
+  /** Stage 7 session-activity gauges — null on rows written before this stage. */
+  maxConnections: number | null;
+  idleInTxMaxAgeS: number | null;
+  longestTxnAgeS: number | null;
+}
+
+export interface WaitCountSample {
+  waitEventType: string;
+  waitEvent: string;
+  n: number;
 }
 
 export interface TopQuery {
@@ -73,6 +83,10 @@ export interface MonitorStore {
   topQueries(projectId: string, sinceTs: number, limit?: number): TopQuery[];
   fingerprintSamples(projectId: string, queryid: string, sinceTs: number): StatsSample[];
   dbHealth(projectId: string, sinceTs: number): DbHealthSample[];
+  /** One row per (wait_event_type, wait_event) seen this tick among active sessions. */
+  insertActivitySamples(projectId: string, bucketTs: number, counts: WaitCountSample[]): void;
+  /** Summed wait-event counts across the window, for a "top wait events" view. */
+  activitySamples(projectId: string, sinceTs: number): WaitCountSample[];
   /** Capture state (last_captured) for a set of queryids — drives sampling. */
   captureStates(
     projectId: string,
@@ -205,6 +219,12 @@ CREATE TABLE IF NOT EXISTS db_health_samples (
   d_tup_updated INTEGER, d_tup_deleted INTEGER, d_temp_bytes INTEGER, cache_hit_ratio REAL
 );
 CREATE INDEX IF NOT EXISTS idx_dhs_ts ON db_health_samples(project_id, bucket_ts);
+CREATE TABLE IF NOT EXISTS activity_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL, bucket_ts INTEGER NOT NULL,
+  wait_event_type TEXT NOT NULL, wait_event TEXT NOT NULL, n INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_samples(project_id, bucket_ts);
 CREATE TABLE IF NOT EXISTS regression_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id TEXT NOT NULL, queryid TEXT NOT NULL, ts INTEGER NOT NULL,
@@ -254,6 +274,15 @@ export function openMonitorStore(file?: string): MonitorStore {
     db.exec("ALTER TABLE projects ADD COLUMN last_tick_ts INTEGER");
   if (!projCols.some((c) => c.name === "last_error"))
     db.exec("ALTER TABLE projects ADD COLUMN last_error TEXT");
+
+  // Stage 7 session-activity gauges, same additive ALTER pattern.
+  const dhsCols = db.prepare("PRAGMA table_info(db_health_samples)").all() as { name: string }[];
+  if (!dhsCols.some((c) => c.name === "max_connections"))
+    db.exec("ALTER TABLE db_health_samples ADD COLUMN max_connections INTEGER");
+  if (!dhsCols.some((c) => c.name === "idle_in_tx_max_age_s"))
+    db.exec("ALTER TABLE db_health_samples ADD COLUMN idle_in_tx_max_age_s REAL");
+  if (!dhsCols.some((c) => c.name === "longest_txn_age_s"))
+    db.exec("ALTER TABLE db_health_samples ADD COLUMN longest_txn_age_s REAL");
 
   // Seed a default project so single-project use needs no setup.
   const seedDefault = (): void => {
@@ -335,11 +364,36 @@ export function openMonitorStore(file?: string): MonitorStore {
         `INSERT INTO db_health_samples
            (project_id, bucket_ts, numbackends, d_xact_commit, d_xact_rollback, d_deadlocks,
             d_tup_returned, d_tup_fetched, d_tup_inserted, d_tup_updated, d_tup_deleted,
-            d_temp_bytes, cache_hit_ratio)
+            d_temp_bytes, cache_hit_ratio, max_connections, idle_in_tx_max_age_s, longest_txn_age_s)
          VALUES (@projectId, @bucketTs, @numbackends, @dXactCommit, @dXactRollback, @dDeadlocks,
             @dTupReturned, @dTupFetched, @dTupInserted, @dTupUpdated, @dTupDeleted,
-            @dTempBytes, @cacheHitRatio)`,
+            @dTempBytes, @cacheHitRatio, @maxConnections, @idleInTxMaxAgeS, @longestTxnAgeS)`,
       ).run({ projectId, ...s });
+    },
+
+    insertActivitySamples: (projectId, bucketTs, counts) => {
+      const stmt = db.prepare(
+        "INSERT INTO activity_samples (project_id, bucket_ts, wait_event_type, wait_event, n) VALUES (?, ?, ?, ?, ?)",
+      );
+      const tx = db.transaction((rows: WaitCountSample[]) => {
+        for (const c of rows) stmt.run(projectId, bucketTs, c.waitEventType, c.waitEvent, c.n);
+      });
+      tx(counts);
+    },
+
+    activitySamples: (projectId, sinceTs) => {
+      const rows = db
+        .prepare(
+          `SELECT wait_event_type, wait_event, SUM(n) AS n FROM activity_samples
+           WHERE project_id = ? AND bucket_ts >= ?
+           GROUP BY wait_event_type, wait_event ORDER BY n DESC`,
+        )
+        .all(projectId, sinceTs) as Row[];
+      return rows.map((r) => ({
+        waitEventType: r.wait_event_type as string,
+        waitEvent: r.wait_event as string,
+        n: Number(r.n),
+      }));
     },
 
     topQueries: (projectId, sinceTs, limit = 50) => {
@@ -601,6 +655,7 @@ export function openMonitorStore(file?: string): MonitorStore {
     pruneOlderThan: (cutoffTs) => {
       db.prepare("DELETE FROM query_stats_samples WHERE bucket_ts < ?").run(cutoffTs);
       db.prepare("DELETE FROM db_health_samples WHERE bucket_ts < ?").run(cutoffTs);
+      db.prepare("DELETE FROM activity_samples WHERE bucket_ts < ?").run(cutoffTs);
       db.prepare("DELETE FROM alert_deliveries WHERE ts < ?").run(cutoffTs);
       db.prepare("DELETE FROM regression_events WHERE ts < ?").run(cutoffTs);
     },
@@ -666,5 +721,8 @@ function toDbHealth(r: Row): DbHealthSample {
     dTupDeleted: Number(r.d_tup_deleted),
     dTempBytes: Number(r.d_temp_bytes),
     cacheHitRatio: r.cache_hit_ratio == null ? null : Number(r.cache_hit_ratio),
+    maxConnections: r.max_connections == null ? null : Number(r.max_connections),
+    idleInTxMaxAgeS: r.idle_in_tx_max_age_s == null ? null : Number(r.idle_in_tx_max_age_s),
+    longestTxnAgeS: r.longest_txn_age_s == null ? null : Number(r.longest_txn_age_s),
   };
 }

@@ -9,16 +9,12 @@ import type { ConnectionOptions } from "../db/client.ts";
 import { opError } from "../diagnostics/catalog.ts";
 import type { MonitorStore } from "../server/store/monitor.ts";
 import { logError, logInfo, logVerbose } from "../util/log.ts";
+import { aggregateActivity, snapshotDbAndActivity } from "./activity.ts";
 import { evaluateAlerts } from "./alerts/dispatch.ts";
 import { capturePlan } from "./capture.ts";
 import { diffDbHealth, diffStatements, type PgStatDbRow, type PgssRow } from "./deltas.ts";
 import { type MetricsCounters, recordCapture, recordFailure, recordTick } from "./metrics.ts";
-import {
-  extensionPresent,
-  serverVersionNum,
-  snapshotDatabase,
-  snapshotStatements,
-} from "./pgss.ts";
+import { extensionPresent, serverVersionNum, snapshotStatements } from "./pgss.ts";
 import { DEFAULT_REGRESS_PCT, detectRegressions, findingKeysFromReport } from "./regressions.ts";
 import { DEFAULT_SAMPLING, type SamplingConfig, selectForCapture } from "./sampling.ts";
 
@@ -48,10 +44,15 @@ export function createCollector(ctx: CollectorContext): Collector {
 
   return {
     async tick(now) {
-      const [stmts, dbRow] = await Promise.all([
+      const [stmts, snap] = await Promise.all([
         snapshotStatements(ctx.conn, ctx.versionNum),
-        snapshotDatabase(ctx.conn),
+        snapshotDbAndActivity(ctx.conn),
       ]);
+      const dbRow = snap.db;
+      const activityAgg = aggregateActivity(snap.activityRows);
+      if (activityAgg.waitCounts.length) {
+        ctx.store.insertActivitySamples(ctx.projectId, now, activityAgg.waitCounts);
+      }
 
       // Keep fingerprint rows current for everything we can see, even before a delta exists.
       for (const row of stmts) {
@@ -77,7 +78,13 @@ export function createCollector(ctx: CollectorContext): Collector {
       if (prevDb) {
         const dh = diffDbHealth(prevDb, dbRow);
         if (dh) {
-          ctx.store.insertDbHealth(ctx.projectId, { ...dh, bucketTs: now });
+          ctx.store.insertDbHealth(ctx.projectId, {
+            ...dh,
+            bucketTs: now,
+            maxConnections: snap.maxConnections || null,
+            idleInTxMaxAgeS: activityAgg.idleInTxMaxAgeSeconds,
+            longestTxnAgeS: activityAgg.longestTxnAgeSeconds,
+          });
           cacheHitRatio = dh.cacheHitRatio;
           deadlocks = dh.dDeadlocks;
         }
@@ -90,11 +97,21 @@ export function createCollector(ctx: CollectorContext): Collector {
       const severities = ctx.store
         .topQueries(ctx.projectId, now - 3_600_000, 10)
         .map((q) => ({ queryid: q.queryid, severity: q.latestWorstSeverity }));
+      const connectionSaturation =
+        snap.maxConnections > 0 ? dbRow.numbackends / snap.maxConnections : null;
       await evaluateAlerts(
         ctx.store,
         ctx.projectId,
         ctx.projectName,
-        { reachable: true, cacheHitRatio, deadlocks, regressions, severities },
+        {
+          reachable: true,
+          cacheHitRatio,
+          deadlocks,
+          regressions,
+          severities,
+          connectionSaturation,
+          idleInTxAgeSeconds: activityAgg.idleInTxMaxAgeSeconds,
+        },
         false,
         now,
       );
@@ -107,7 +124,15 @@ export function createCollector(ctx: CollectorContext): Collector {
         ctx.store,
         ctx.projectId,
         ctx.projectName,
-        { reachable: false, cacheHitRatio: null, deadlocks: 0, regressions: [], severities: [] },
+        {
+          reachable: false,
+          cacheHitRatio: null,
+          deadlocks: 0,
+          regressions: [],
+          severities: [],
+          connectionSaturation: null,
+          idleInTxAgeSeconds: null,
+        },
         true,
         now,
       );

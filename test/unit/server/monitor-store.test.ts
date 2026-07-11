@@ -217,11 +217,38 @@ describe("openMonitorStore", () => {
       dTupDeleted: 1,
       dTempBytes: 0,
       cacheHitRatio: 0.99,
+      maxConnections: 100,
+      idleInTxMaxAgeS: 42.5,
+      longestTxnAgeS: 90,
     });
     const health = store.dbHealth(p, 0);
     expect(health).toHaveLength(1);
     expect(health[0]?.numbackends).toBe(5);
     expect(health[0]?.cacheHitRatio).toBeCloseTo(0.99);
+    expect(health[0]?.maxConnections).toBe(100);
+    expect(health[0]?.idleInTxMaxAgeS).toBeCloseTo(42.5);
+    expect(health[0]?.longestTxnAgeS).toBe(90);
+    store.close();
+  });
+
+  it("sums activity samples across the window, grouped by wait event", () => {
+    const store = openMonitorStore(":memory:");
+    const p = store.resolveProject("default");
+    store.insertActivitySamples(p, 1000, [
+      { waitEventType: "Lock", waitEvent: "relation", n: 2 },
+      { waitEventType: "CPU", waitEvent: "none", n: 3 },
+    ]);
+    store.insertActivitySamples(p, 2000, [{ waitEventType: "Lock", waitEvent: "relation", n: 1 }]);
+    const rows = store.activitySamples(p, 0);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { waitEventType: "Lock", waitEvent: "relation", n: 3 },
+        { waitEventType: "CPU", waitEvent: "none", n: 3 },
+      ]),
+    );
+    expect(store.activitySamples(p, 1500)).toEqual([
+      { waitEventType: "Lock", waitEvent: "relation", n: 1 },
+    ]);
     store.close();
   });
 });

@@ -38,6 +38,11 @@ export function monitorRoutes(store: MonitorStore): Hono {
     return c.json({ samples: pid ? store.dbHealth(pid, since(c, Date.now())) : [] });
   });
 
+  api.get("/api/monitor/activity", (c) => {
+    const pid = readId(c.req.query("project"));
+    return c.json({ waitCounts: pid ? store.activitySamples(pid, since(c, Date.now())) : [] });
+  });
+
   api.get("/api/monitor/events", (c) => {
     const pid = readId(c.req.query("project"));
     if (!pid) return c.json({ events: [] });

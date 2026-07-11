@@ -141,7 +141,7 @@ describe(`monitor collector against PostgreSQL ${VERSION}`, () => {
     // A selective table (distinct names) so an index genuinely flips the plan
     // shape for an equality — unlike `widget`, whose name is constant.
     await client.query("CREATE TABLE reg (id int primary key, name text)");
-    await client.query("INSERT INTO reg SELECT g, 'n' || g FROM generate_series(1, 5000) g");
+    await client.query("INSERT INTO reg SELECT g, 'n' || g FROM generate_series(1, 2000) g");
     await client.query("ANALYZE reg");
 
     const q = "SELECT * FROM reg WHERE name = $1";
