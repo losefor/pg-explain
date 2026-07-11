@@ -5,6 +5,7 @@
  * better-sqlite3/hono never load for plain CLI use.
  */
 import { runCollector } from "../monitor/collector.ts";
+import { newCounters } from "../monitor/metrics.ts";
 import { logError, logInfo } from "../util/log.ts";
 import type { FleetConfig } from "./config-file.ts";
 import { type StudioServer, startStudio } from "./start.ts";
@@ -21,10 +22,12 @@ export async function startServe(
   opts: { host: string; port: number; unsafeNoAuth?: boolean },
 ): Promise<ServeHandle> {
   const monitorStore = openMonitorStore();
+  const metrics = newCounters();
   const studio = await startStudio({
     host: opts.host,
     port: opts.port,
     monitorStore,
+    metrics,
     unsafeNoAuth: opts.unsafeNoAuth,
   });
   const controller = new AbortController();
@@ -43,6 +46,7 @@ export async function startServe(
         once: false,
         retentionMs: p.retentionMs,
         signal: controller.signal,
+        metrics,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

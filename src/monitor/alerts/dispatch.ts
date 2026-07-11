@@ -5,6 +5,7 @@
  * Channel dispatch is a `switch` (webhook now; Slack/SMTP/Alertmanager add cases).
  */
 import type { AlertChannel, MonitorStore } from "../../server/store/monitor.ts";
+import { deliverAlertmanager } from "./alertmanager.ts";
 import { step } from "./engine.ts";
 import { type AlertInputs, evaluateRules } from "./rules.ts";
 import { deliverSlack } from "./slack.ts";
@@ -34,6 +35,7 @@ export async function evaluateAlerts(
   if (notifications.length === 0) return;
 
   const channels = new Map(store.listChannels(projectId).map((c) => [c.id, c]));
+  const stateByKey = new Map(states.map((s) => [`${s.ruleId} ${s.subject}`, s]));
   for (const n of notifications) {
     const rule = rulesById.get(n.ruleId);
     if (!rule) continue;
@@ -44,6 +46,7 @@ export async function evaluateAlerts(
       status: n.status,
       detail: n.detail,
       ts: now,
+      firstFiredTs: stateByKey.get(`${n.ruleId} ${n.subject}`)?.firstFiredTs ?? null,
     };
     for (const channelId of rule.channelIds) {
       const ch = channels.get(channelId);
@@ -74,6 +77,8 @@ export function deliverToChannel(
       });
     case "slack":
       return deliverSlack(String(ch.config.url ?? ""), payload);
+    case "alertmanager":
+      return deliverAlertmanager(String(ch.config.url ?? ""), payload);
     case "smtp": {
       const firing = payload.status === "firing";
       const subject = `[pg-explain${firing ? "" : " RESOLVED"}] ${payload.rule} — ${payload.project}`;

@@ -5,10 +5,12 @@ import { type Context, Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import type { PgExplainConfig } from "../config.ts";
 import { AppError, scrubCredentials } from "../diagnostics/diagnostic.ts";
+import { type MetricsCounters, newCounters } from "../monitor/metrics.ts";
 import { hashToken, parseApiKey } from "./auth.ts";
 import { alertRoutes } from "./routes/alerts.ts";
 import { authRoutes, SESSION_COOKIE, SESSION_IDLE_MS } from "./routes/auth.ts";
 import { apiRoutes } from "./routes/index.ts";
+import { metricsRoutes } from "./routes/metrics.ts";
 import { monitorRoutes } from "./routes/monitor.ts";
 import type { AuthStore } from "./store/auth.ts";
 import type { MonitorStore } from "./store/monitor.ts";
@@ -37,6 +39,8 @@ export interface AppOptions {
    * so plain single-user use is never forced through a login screen.
    */
   authStore?: AuthStore;
+  /** Counters for GET /api/metrics; a fresh (all-zero) registry if omitted. */
+  metrics?: MetricsCounters;
 }
 
 /** The identity a team-mode request authenticated as (session or API key). */
@@ -203,6 +207,7 @@ export function createApp(opts: AppOptions): Hono<AppEnv> {
   if (opts.monitorStore) {
     app.route("/", monitorRoutes(opts.monitorStore));
     app.route("/", alertRoutes(opts.monitorStore));
+    app.route("/", metricsRoutes(opts.monitorStore, opts.metrics ?? newCounters()));
   }
 
   // Turn thrown errors into the Diagnostic envelope the UI understands.

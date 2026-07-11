@@ -13,6 +13,9 @@ export interface WebhookPayload {
   status: "firing" | "resolved";
   detail: string;
   ts: number;
+  /** When this alert first started firing (null if unavailable). Alertmanager's
+   *  formatter uses it as startsAt; other channels ignore it. */
+  firstFiredTs?: number | null;
 }
 
 export interface WebhookResult {

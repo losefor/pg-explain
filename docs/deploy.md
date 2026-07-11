@@ -76,6 +76,30 @@ a password into the file; pass it as a container env var instead.
 Data (the SQLite store) lives at `/data`, controlled by `PGEXPLAIN_DATA_DIR`.
 Mount a named volume so it survives container recreation.
 
+## Prometheus / Alertmanager
+
+`GET /api/metrics` exposes OpenMetrics text: `pgx_cache_hit_ratio`,
+`pgx_numbackends`, `pgx_agent_last_tick_seconds`, `pgx_top_query_mean_ms`
+(top 10 by total time per project) and the counters `pgx_ticks_total`,
+`pgx_tick_failures_total`, `pgx_captures_total`. It's mounted under `/api`
+so it's protected the same way every other route is — create a readonly API
+key for the scraper and point Prometheus at it:
+
+```yaml
+scrape_configs:
+  - job_name: pgexplain
+    metrics_path: /api/metrics
+    authorization:
+      credentials: pgx_<lookup>_<secret>   # from `pg-explain apikeys create prometheus --role readonly`
+    static_configs:
+      - targets: ["pgexplain:5177"]
+```
+
+An **Alertmanager** channel (`{type: "alertmanager", config: {url: "http://alertmanager:9093"}}`,
+or the "Alertmanager" button in the Alerts screen) posts firing/resolved
+alerts to `<url>/api/v2/alerts` — the standard v2 alerts API, no extra config
+needed on the Alertmanager side.
+
 ## Reverse proxy (TLS)
 
 ### Caddy

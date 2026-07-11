@@ -12,6 +12,7 @@ import { logError, logInfo, logVerbose } from "../util/log.ts";
 import { evaluateAlerts } from "./alerts/dispatch.ts";
 import { capturePlan } from "./capture.ts";
 import { diffDbHealth, diffStatements, type PgStatDbRow, type PgssRow } from "./deltas.ts";
+import { type MetricsCounters, recordCapture, recordFailure, recordTick } from "./metrics.ts";
 import {
   extensionPresent,
   serverVersionNum,
@@ -33,8 +34,9 @@ export interface CollectorContext {
 }
 
 export interface Collector {
-  /** Snapshot + diff + persist + evaluate alerts. Returns how many delta samples were stored. */
-  tick(now: number): Promise<{ samples: number }>;
+  /** Snapshot + diff + persist + evaluate alerts. Returns how many delta samples
+   *  were stored and how many capture attempts this tick made (for /metrics). */
+  tick(now: number): Promise<{ samples: number; captures: number }>;
   /** Evaluate the db_unreachable alert path when a tick's snapshot failed. */
   reportUnreachable(now: number): Promise<void>;
 }
@@ -82,7 +84,7 @@ export function createCollector(ctx: CollectorContext): Collector {
       }
       prevDb = dbRow;
 
-      const regressions = await capturePlans(ctx, deltas, now);
+      const { created: regressions, attempted: captures } = await capturePlans(ctx, deltas, now);
 
       // Alerting: recent top queries carry their worst finding severity for query_severity.
       const severities = ctx.store
@@ -97,7 +99,7 @@ export function createCollector(ctx: CollectorContext): Collector {
         now,
       );
 
-      return { samples: deltas.length };
+      return { samples: deltas.length, captures };
     },
 
     async reportUnreachable(now) {
@@ -124,9 +126,9 @@ async function capturePlans(
   ctx: CollectorContext,
   deltas: { queryid: string; query: string; dTotalExecMs: number; meanExecMs: number | null }[],
   now: number,
-): Promise<{ queryid: string; detail: string }[]> {
+): Promise<{ created: { queryid: string; detail: string }[]; attempted: number }> {
   const created: { queryid: string; detail: string }[] = [];
-  if (deltas.length === 0) return created;
+  if (deltas.length === 0) return { created, attempted: 0 };
   const states = ctx.store.captureStates(
     ctx.projectId,
     deltas.map((d) => d.queryid),
@@ -139,7 +141,8 @@ async function capturePlans(
     lastCaptured: states[d.queryid]?.lastCaptured ?? null,
   }));
 
-  for (const c of selectForCapture(candidates, now, ctx.sampling)) {
+  const selected = selectForCapture(candidates, now, ctx.sampling);
+  for (const c of selected) {
     const newMean = meanByQueryid.get(c.queryid) ?? null;
     const prev = ctx.store.getFingerprint(ctx.projectId, c.queryid);
     try {
@@ -187,7 +190,7 @@ async function capturePlans(
       });
     }
   }
-  return created;
+  return { created, attempted: selected.length };
 }
 
 export interface RunCollectorOptions {
@@ -204,6 +207,8 @@ export interface RunCollectorOptions {
   /** Abort to stop the long-running loop (SIGINT/SIGTERM in the CLI). */
   signal?: AbortSignal;
   now?: () => number;
+  /** Optional /metrics counters (serve injects one shared registry per process). */
+  metrics?: MetricsCounters;
 }
 
 /** Long-running collector entry point used by the `monitor` command. */
@@ -245,12 +250,20 @@ export async function runCollector(opts: RunCollectorOptions): Promise<void> {
       const r = await collector.tick(now());
       prune();
       opts.store.recordTick(projectId, now()); // heartbeat: alive, healthy
+      if (opts.metrics) {
+        recordTick(opts.metrics, opts.projectName);
+        for (let i = 0; i < r.captures; i++) recordCapture(opts.metrics, opts.projectName);
+      }
       logVerbose(`monitor: +${r.samples} sample(s)`);
     } catch (err) {
       // A transient poll failure (e.g. the DB briefly unreachable) must not kill the monitor.
       const msg = err instanceof Error ? err.message : String(err);
       logError(`monitor: tick failed: ${msg}`);
       opts.store.recordTick(projectId, now(), msg); // heartbeat: alive, erroring
+      if (opts.metrics) {
+        recordTick(opts.metrics, opts.projectName);
+        recordFailure(opts.metrics, opts.projectName);
+      }
       await collector.reportUnreachable(now()).catch(() => {}); // feeds the db_unreachable alert
     }
   }

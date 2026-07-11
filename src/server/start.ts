@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { AppError } from "../diagnostics/diagnostic.ts";
+import type { MetricsCounters } from "../monitor/metrics.ts";
 import { ExitCode } from "../util/exit.ts";
 import { createApp } from "./app.ts";
 import { readStudioConfig } from "./settings.ts";
@@ -30,6 +31,8 @@ export interface StartOptions {
   webRoot?: string;
   /** Share a monitor store (serve injects one so collectors + studio use one handle). */
   monitorStore?: MonitorStore;
+  /** Share a metrics registry (serve injects one so its collectors' counters reach /api/metrics). */
+  metrics?: MetricsCounters;
   /**
    * Acknowledge binding non-loopback with zero users configured — the ephemeral
    * per-session token would then be the ONLY protection. Mirrors --unsafe-host's
@@ -90,6 +93,7 @@ export async function startStudio(opts: StartOptions): Promise<StudioServer> {
     authToken,
     allowedHost: loopback ? undefined : opts.host,
     authStore,
+    metrics: opts.metrics,
   });
 
   return new Promise((resolvePromise) => {

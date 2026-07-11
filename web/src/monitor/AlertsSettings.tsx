@@ -80,6 +80,16 @@ export function AlertsSettings({ onBack, project }: { onBack: () => void; projec
     refresh();
   };
 
+  const addAlertmanager = async () => {
+    const url = prompt("Alertmanager base URL (no path — e.g. http://alertmanager:9093):");
+    if (!url) return;
+    await api.monitor.saveChannel(
+      { id: uuid(), type: "alertmanager", name: new URL(url).host, config: { url } },
+      project,
+    );
+    refresh();
+  };
+
   const test = async (id: string) => {
     const res = await api.monitor.testChannel(id, project).catch((e) => ({ ok: false, error: e?.title }));
     toast(res.ok ? "Test sent" : `Test failed: ${(res as { error?: string }).error ?? ""}`, res.ok ? undefined : "error");
@@ -121,6 +131,9 @@ export function AlertsSettings({ onBack, project }: { onBack: () => void; projec
             </Button>
             <Button size="sm" variant="secondary" onClick={addSmtp}>
               <Plus className="size-4" /> SMTP
+            </Button>
+            <Button size="sm" variant="secondary" onClick={addAlertmanager}>
+              <Plus className="size-4" /> Alertmanager
             </Button>
           </div>
           {channels.length === 0 && <p className="text-sm text-muted-foreground">No channels yet.</p>}

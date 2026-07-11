@@ -105,6 +105,29 @@ describe("studio API routes", () => {
     monitorStore.close();
   });
 
+  it("GET /api/metrics is auth-gated like any other /api route and exposes OpenMetrics text", async () => {
+    const monitorStore = openMonitorStore(":memory:");
+    const withMonitor = createApp({
+      webRoot: "/nonexistent",
+      store: openStore(":memory:"),
+      monitorStore,
+      config: DEFAULT_CONFIG,
+      authToken: "m3trics-token",
+    });
+    const unauthed = await withMonitor.request("/api/metrics");
+    expect(unauthed.status).toBe(401);
+
+    const res = await withMonitor.request("/api/metrics", {
+      headers: { authorization: "Bearer m3trics-token" },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("openmetrics-text");
+    const text = await res.text();
+    expect(text).toContain("# TYPE pgx_ticks_total counter");
+    expect(text.trim().endsWith("# EOF")).toBe(true);
+    monitorStore.close();
+  });
+
   it("POST /api/analyze returns a report and saves history", async () => {
     const res = await post("/api/analyze", { plan });
     expect(res.status).toBe(200);
